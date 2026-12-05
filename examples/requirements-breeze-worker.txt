@@ -1,0 +1,9 @@
+# Separate worker environment; do not install into the application runtime.
+# Observed working versions, not proof of a fresh-install lock.
+# torch/torchaudio CUDA wheel build: cu128; use the matching official wheel source separately.
+torch==2.9.1+cu128
+torchaudio==2.9.1+cu128
+qwen-tts==0.1.1
+transformers==4.57.3
+numpy==2.5.3
+soundfile==0.14.0

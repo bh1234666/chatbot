@@ -294,7 +294,7 @@ if not forbidden_tool("media.ocr"):
 environment = LiveEnvironmentComposition(
     store, control, dispatcher, deployment_root=DATA_DIR / "python-environments",
     requirements_path=ROOT / "requirements.txt",
-    runtime_python=str(Path(CONFIG.get("runtime_python") or ROOT / "runtime" / "python.exe")),
+    runtime_python=str(Path(CONFIG.get("runtime_python") or sys.executable)),
     installer_python=str(Path(CONFIG.get("installer_python") or os.environ.get("AFV2_INSTALLER_PYTHON") or sys.executable)),
     wheelhouse=CONFIG.get("python_wheelhouse"), trusted_index_url=CONFIG.get("python_trusted_index_url"))
 dispatcher.environment = environment
