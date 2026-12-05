@@ -28,6 +28,8 @@ python legacy_checkout.py
 
 核心只需 requirements-core.txt。文档和科学计算工具按需安装 requirements.txt。模型密钥、QQ、OCR、语音引擎及权重均非启动条件。默认配置可打开本地界面；生成聊天回复需要配置可用模型。
 
-**Breeze TTS**：参照 [worker 依赖示例](examples/requirements-breeze-worker.txt) 在独立环境安装引擎依赖，准备 Breeze-TTS-2 权重、audio_tokenizer 及含 breeze_infer/runtime.py 的 vendor_root。修改 [端点示例](examples/breeze-endpoint.json) 中三个绝对路径，通过管理员的端点管理创建 TTS 草稿，验证后发布；在 /api/tts/runtime 查看状态。未通过验证时检查路径和权重，无须重装核心。停用端点即可关闭语音。仓库不附带引擎和权重。
+**模型 API OCR**：保留原生图片理解与文字提取路径，按模型服务配置视觉能力。无需安装本地 OCR 引擎。
 
-其他外部服务可通过端点管理注册相应类型的外部服务；服务需实现对应能力的请求和响应格式。新的进程内语音适配器遵循 backend/speech/contracts.py 的 speech-module/1 接口，并通过 speech_modules.register 注册。不要把 GPU 或引擎导入放在模块顶层；耗时推理交给独立 worker。
+**第三方 TTS、OCR**：自行运行外部服务，在端点管理中创建对应 kind（tts 或 ocr）、launch_mode=external，address 指向服务的 HTTP POST 地址；验证并发布后启用。端点适配请求和 JSON 响应见 backend/external.py。停用端点即可关闭。公开版不附带开源插件实现、依赖安装包或模型权重。
+
+**自定义语音模块**：独立实现 backend/speech/contracts.py 的 speech-module/1 协议，在自己的组合入口调用 speech_modules.register，再由端点 configuration.speech_module 选择 provider_id。本地 ASR、嵌入 worker 等需另外提供，不属于核心启动依赖。

@@ -78,7 +78,6 @@ class SpeechRegistry:
 
 
 speech_modules = SpeechRegistry()
-from .breeze import BreezeModule
-speech_modules.register(BreezeModule())
+
 select_speech_module = speech_modules.select
 atexit.register(speech_modules.close)

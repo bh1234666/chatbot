@@ -17,7 +17,7 @@ from .domain import DomainFault, Principal, Store, new_id, utc_now
 from .media_preparation_io import open_media_request
 from .document_extraction import DocumentExtractionAdapter, DocumentExtractionInputError
 from .local_compiler_provider import LocalCompilerProviderError, LocalMinGWCompilerProvider
-from .local_ocr_provider import LocalUmiOCRProvider, LocalUmiOCRProviderError
+
 from .speech.registry import select_speech_module
 from .speech.contracts import SpeechError
 
@@ -204,20 +204,6 @@ class ExternalCapabilityService:
             except (LocalCompilerProviderError, OSError, ValueError) as exc:
                 error = {"code": "LOCAL_COMPILER_REJECTED", "type": type(exc).__name__,
                          "confirmed": True}
-                self._close(attempt_id, "FAILED", None, error)
-                return {"status": "failed", "attempt_id": attempt_id, "error": error}
-            self._close(attempt_id, "COMPLETED", receipt, None)
-            return receipt
-        if capability == "media.ocr" and LocalUmiOCRProvider.supports(endpoint, configuration):
-            try:
-                decoded = LocalUmiOCRProvider.recognize(payload, configuration)
-                receipt = {"status": "ok", "attempt_id": attempt_id,
-                           "endpoint_id": endpoint["endpoint_id"],
-                           "endpoint_version": endpoint["version"], "response": decoded,
-                           "provider": "local_umiocr", "observed_at": utc_now()}
-            except (LocalUmiOCRProviderError, OSError, ValueError) as exc:
-                error = {"code": "LOCAL_OCR_REJECTED", "type": type(exc).__name__,
-                         "confirmed": True, "detail": str(exc)[-500:]}
                 self._close(attempt_id, "FAILED", None, error)
                 return {"status": "failed", "attempt_id": attempt_id, "error": error}
             self._close(attempt_id, "COMPLETED", receipt, None)
