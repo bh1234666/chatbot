@@ -1,0 +1,3 @@
+[
+  "CREATE INDEX qq_inbox_group_recency_v1 ON qq_inbox(endpoint_id,bot_identity,owner_scope,CAST(json_extract(payload_json,'$.group_id') AS TEXT),watermark DESC)"
+]

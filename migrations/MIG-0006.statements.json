@@ -1,0 +1,1 @@
+["ALTER TABLE qq_delivery_staging ADD COLUMN display_name TEXT NOT NULL DEFAULT ''"]

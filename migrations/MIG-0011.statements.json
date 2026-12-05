@@ -1,0 +1,3 @@
+[
+  "ALTER TABLE qq_deliveries ADD COLUMN authorization_source TEXT NOT NULL DEFAULT 'explicit_supervision' CHECK(authorization_source IN ('explicit_supervision','native_conversation'))"
+]

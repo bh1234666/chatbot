@@ -1,0 +1,4 @@
+[
+  "ALTER TABLE memories RENAME COLUMN evidence_json TO verification_facts_json",
+  "ALTER TABLE continuation_milestones RENAME COLUMN evidence_json TO verification_facts_json"
+]

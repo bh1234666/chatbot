@@ -1,0 +1,158 @@
+{
+  "deployment_id": "local-standard",
+  "host": "127.0.0.1",
+  "port": 0,
+  "local_initialization": {
+    "enabled": false,
+    "deployment_root": "",
+    "tool_roots": [],
+    "overrides": {},
+    "python_base": {
+      "mode": "disabled",
+      "lock_path": "requirements.txt",
+      "wheelhouse": ""
+    },
+    "providers": {
+      "compiler": {"enabled": false},
+      "umiocr": {"enabled": false},
+      "mineru": {"enabled": false},
+      "tts": {"enabled": false, "timeout_seconds": 900,
+              "dependency_probe_timeout_seconds": 30,
+              "max_transcript_characters": 8000,
+              "design_instruct": "female, young adult, moderate pitch"},
+      "napcat": {"enabled": false, "secret_ref_env": "AFV2_NAPCAT_SECRET_REF"}
+    }
+  },
+  "model": {
+    "mode": "disabled",
+    "base_url": "",
+    "model": "",
+    "api_key_env": "AFV2_MODEL_API_KEY",
+    "timeout_seconds": 60,
+    "vision_provider_pool": "disabled",
+    "vision_model": "",
+    "vision_timeout_seconds": 30,
+    "vision_max_bytes": 10485760,
+    "vision_max_images": 4,
+    "vision_allowed_mime_types": ["image/jpeg", "image/png", "image/webp", "image/gif"],
+    "context_window_tokens": 400000,
+    "context_safety_tokens": 4096,
+    "token_estimator": "utf8_upper_bound"
+  },
+  "rotating_behavior_advisor": {
+    "enabled": false,
+    "quality_status": "failed_shadow_unfit_for_gating",
+    "checkpoint_format": "legacy",
+    "checkpoint": "",
+    "expected_sha256": "",
+    "vocab": "",
+    "expected_vocab_sha256": "",
+    "python_executable": "",
+    "long_context_model": "",
+    "expected_long_context_model_sha256": "",
+    "device": "auto",
+    "startup_timeout_seconds": 20,
+    "timeout_seconds": 1.5,
+    "context_tokens": 448,
+    "max_seq": 32768,
+    "heads": 16,
+    "recent_cache_tokens": 4096,
+    "warm_cache_tokens": 8192,
+    "total_gpu_cache_budget_bytes": 2147483648,
+    "non_cache_reserve_bytes": 536870912,
+    "per_group_cache_target_bytes": 805306368,
+    "per_group_cache_limit_bytes": 1048576000,
+    "max_gpu_resident_groups": 2,
+    "max_context_messages": 32,
+    "max_new_tokens": 64,
+    "min_visible_tokens": 0,
+    "max_candidate_characters": 1000
+  },
+  "image_understanding": {
+    "strategy": "none",
+    "vision_provider_pool": "disabled",
+    "gpt_vision_state": "deferred",
+    "vision_base_url": "",
+    "vision_model": "",
+    "vision_api_key_env": "AFV2_MODEL_API_KEY",
+    "vision_timeout_seconds": 30,
+    "vision_max_bytes": 10485760,
+    "vision_max_images": 4,
+    "vision_allowed_mime_types": ["image/jpeg", "image/png", "image/webp", "image/gif"]
+  },
+  "background_media_understanding": {
+    "enabled": true,
+    "idle_only": true,
+    "priority": 10,
+    "max_concurrency": 1,
+    "queue_limit": 32,
+    "budget_per_hour": 0,
+    "budget_scope": "owner_scope+endpoint_id+archive_id",
+    "daily_job_budget": 0,
+    "daily_token_budget": 0,
+    "max_tokens_per_job": 8000,
+    "ttl_seconds": 3600,
+    "strategy": "vision-supplement",
+    "file_content_enabled": false
+  },
+  "persona_social_state_writer": {
+    "enabled": true,
+    "max_concurrency": 1,
+    "queue_limit": 64,
+    "timeout_seconds": 20,
+    "ttl_seconds": 2592000
+  },
+  "retrieval": {
+    "parser": "local",
+    "embedding_provider": "disabled",
+    "vector_provider": "disabled",
+    "worker": "disabled",
+    "allow_explicit_degraded_full_text": true
+  },
+  "agent_runtime": {
+    "execution_owner": "native",
+    "mode": "dialogue",
+    "auto_continue": false,
+    "max_parallel_tools": 4,
+    "max_helpers": 2,
+    "progress_feedback": "milestones"
+  },
+  "capabilities": {
+    "plugin_discovery": true,
+    "artifact_inspection": true,
+    "generic_transform_execution": true,
+    "active_content_execution": false
+  },
+  "interaction": {
+    "observe_allowed_messages": true,
+    "default_group_reply_mode": "patrol",
+    "patrol_enabled": true,
+    "patrol_cooldown_seconds": 0,
+    "proactive_daily_limit": 0,
+    "mention_strategy": "llm",
+    "feedback_mode": "milestones"
+  },
+  "qq_defaults": {
+    "enabled": false,
+    "address": "",
+    "address_ref": "${AFV2_QQ_ADDRESS_REF}",
+    "launch_mode": "external",
+    "ingress_mode": "callback",
+    "outbound_enabled": false,
+    "max_text_part_length": 1500,
+    "segmented_reply": {
+      "enabled": true,
+      "max_segments": 8,
+      "max_total_text_length": 6000,
+      "interval_seconds": 1.2
+    },
+    "request_timeout_seconds": 10,
+    "voice_request_timeout_seconds": 60
+  },
+  "safety_boundary": {
+    "defensive_security_enabled": true,
+    "attack_execution_enabled": false,
+    "automatic_real_qq_send_enabled": false,
+    "real_qq_validation": "fresh-human-supervision-required"
+  }
+}

@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Agent Framework V2</title><link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header><div><h1 data-i18n="appTitle">本地 Agent 控制台</h1><small>Run-009 · model readback</small></div><div class="header-actions"><span id="health" class="status">正在连接…</span><button id="language-toggle" type="button">EN</button></div></header>
+  <nav aria-label="Management views"><button data-view="agent" class="active" data-i18n="navAgent">本地 Agent</button><button data-view="qq" data-i18n="navQq">QQ 控制</button><button data-view="retrieval" data-i18n="navRetrieval">知识检索</button><button data-view="services" data-i18n="navServices">外部服务</button><button data-view="resources" data-i18n="navResources">资源策略</button><button data-view="deployment" data-i18n="navDeployment">部署诊断</button></nav>
+  <main>
+    <section class="panel view hidden" id="view-retrieval">
+      <div class="section-title"><div><h2 data-i18n="retrievalTitle">知识检索</h2><p data-i18n="retrievalHint">选择已授权域并查询；向量服务未就绪时，只在显式允许后使用降级全文检索。</p></div><span id="retrieval-status" class="status offline">—</span></div>
+      <div class="actions"><button id="retrieval-refresh" type="button" class="secondary" data-i18n="retrievalRefresh">刷新检索状态</button></div>
+      <div id="retrieval-state-summary" class="retrieval-state-grid" aria-live="polite"></div>
+      <form id="retrieval-citation-permission-form" class="grid-form">
+        <label><input id="retrieval-citation-permission-enabled" type="checkbox">允许当前操作员查看检索引用</label>
+        <button type="submit">保存引用权限</button>
+      </form><pre id="retrieval-citation-permission-result" aria-live="polite"></pre>
+      <details open><summary data-i18n="sourceRegistration">来源注册与分类</summary>
+        <form id="retrieval-source-form" class="grid-form">
+          <label><span data-i18n="sourceKind">来源类型</span><select id="retrieval-source-kind"><option value="memory_record">memory_record</option><option value="knowledge_artifact">knowledge_artifact</option><option value="tool_log">tool_log</option><option value="project_document">project_document</option></select></label>
+          <label><span data-i18n="sourceRef">不可变来源引用</span><input id="retrieval-source-ref" required maxlength="500" autocomplete="off"></label>
+          <label><span data-i18n="domain">域</span><input id="retrieval-source-domain" required maxlength="80" autocomplete="off"></label>
+          <label><span data-i18n="contentHash">内容 SHA-256</span><input id="retrieval-source-hash" required minlength="64" maxlength="64" pattern="[0-9a-fA-F]{64}" autocomplete="off"></label>
+          <label>MIME<input id="retrieval-source-mime" required maxlength="200" value="text/plain"></label>
+          <label><span data-i18n="bytes">字节数</span><input id="retrieval-source-bytes" type="number" min="0" max="1073741824" value="0"></label>
+          <label><span data-i18n="sourceVersion">来源版本</span><input id="retrieval-source-version" type="number" min="1" value="1"></label>
+          <label><span data-i18n="estimatedTokens">预计 tokens</span><input id="retrieval-source-tokens" type="number" min="0" max="100000000" value="0"></label>
+          <label><span data-i18n="pages">页数</span><input id="retrieval-source-pages" type="number" min="0" max="1000000" value="0"></label>
+          <label><span data-i18n="estimatedChunks">预计分块</span><input id="retrieval-source-chunks" type="number" min="0" max="1000000" value="0"></label>
+          <button type="submit" data-i18n="registerSource">注册并分类</button>
+        </form><pre id="retrieval-source-readback"></pre>
+      </details>
+      <details><summary data-i18n="explicitBuild">显式构建索引</summary>
+        <form id="retrieval-build-form" class="grid-form">
+          <label>Source ID<input id="retrieval-build-source" required autocomplete="off"></label><label><span data-i18n="domain">域</span><input id="retrieval-build-domain" required maxlength="80"></label>
+          <label><span data-i18n="sourceVersion">来源版本</span><input id="retrieval-build-source-version" type="number" min="1" value="1"></label><label>Index policy ID<input id="retrieval-index-policy" required value="index-v1"></label>
+          <label><span data-i18n="deadlineMs">截止时间（毫秒）</span><input id="retrieval-build-deadline" type="number" min="100" max="3600000" value="30000"></label><button type="submit" data-i18n="startBuild">开始显式构建</button>
+        </form><pre id="retrieval-build-readback"></pre>
+      </details>
+      <details open><summary data-i18n="queryAndCitations">查询与引用</summary>
+        <form id="retrieval-form" class="grid-form">
+          <label><span data-i18n="domains">域（逗号分隔）</span><input id="retrieval-domains" required autocomplete="off"></label>
+          <label class="span-2"><span data-i18n="query">查询</span><input id="retrieval-query" required maxlength="200000" autocomplete="off"></label>
+          <label class="checkbox"><input id="retrieval-degraded" type="checkbox"><span data-i18n="allowDegraded">允许降级全文检索</span></label><button type="submit" data-i18n="query">查询</button>
+        </form><div id="retrieval-citation-actions" class="actions"></div><pre id="retrieval-readback"></pre>
+        <form id="retrieval-citation-form" class="grid-form"><label>Citation ID<input id="retrieval-citation-id" required autocomplete="off"></label><button type="submit" data-i18n="loadCitation">读取并复核引用</button></form><pre id="retrieval-citation-readback"></pre>
+      </details>
+      <details><summary data-i18n="jobsAndGenerations">任务、代次与维护</summary>
+        <form id="retrieval-maintenance-form" class="grid-form"><label><span data-i18n="resourceType">资源类型</span><select id="retrieval-maintenance-kind"><option value="source">source</option><option value="index">index</option><option value="job">job</option></select></label><label>Resource ID<input id="retrieval-maintenance-id" required></label><label><span data-i18n="action">动作</span><select id="retrieval-maintenance-action"><option value="delete">delete</option><option value="rebuild">rebuild</option><option value="compact">compact</option><option value="cancel">cancel</option><option value="retry">retry</option></select></label><label><span data-i18n="expectedVersion">预期版本</span><input id="retrieval-maintenance-version" type="number" min="0" value="1"></label><label>Activation epoch<input id="retrieval-maintenance-activation" type="number" min="0" value="0"></label><label>Lease epoch<input id="retrieval-maintenance-lease" type="number" min="0" value="0"></label><label>Fencing token<input id="retrieval-maintenance-fence" type="number" min="0" value="0"></label><label><span data-i18n="reason">原因</span><input id="retrieval-maintenance-reason" required value="operator_requested"></label><button type="submit" class="danger" data-i18n="confirmAction">确认精确资源操作</button></form>
+        <form id="retrieval-domain-select-form">
+          <label>管理检索领域 <input id="retrieval-domain-select-id" required maxlength="80" placeholder="knowledge / project_document"></label>
+          <label><input id="retrieval-domain-select-enabled" type="checkbox" checked>允许当前账号使用此领域</label>
+          <button type="submit">保存领域选择</button>
+          <output id="retrieval-domain-select-result"></output>
+        </form>
+        <pre id="retrieval-domain-list"></pre><pre id="retrieval-source-list"></pre><pre id="retrieval-index-list"></pre><pre id="retrieval-job-list"></pre><pre id="retrieval-maintenance-readback"></pre>
+      </details>
+    </section>
+    <section class="panel view" id="view-agent">
+      <div class="section-title"><div><h2 data-i18n="agentTitle">本地 Agent</h2><p data-i18n="agentHint">直接使用本机工具、对话记录与产物；模型身份来自权威健康回读。</p></div><span id="agent-state" class="status">—</span></div>
+      <div id="transcript" aria-live="polite"></div><form id="chat-form"><label for="message" data-i18n="message">任务或消息</label><textarea id="message" required></textarea><button type="submit" data-i18n="send">发送给 Agent</button></form><h3 data-i18n="artifacts">产物</h3><div id="artifacts" class="empty-state"></div>
+    </section>
+    <section class="panel view hidden" id="view-qq">
+      <div class="section-title"><div><h2 data-i18n="qqTitle">QQ / NapCat 控制</h2><p data-i18n="qqHint">在网页中配置、发布、探测和控制 QQ。未连接时不会伪报可用。</p></div><span id="qq-summary" class="status offline" data-i18n="qqUnconfigured">未配置</span></div>
+      <form id="qq-form" class="grid-form">
+        <label><span data-i18n="address">NapCat HTTP 地址</span><input id="qq-address" type="url" required placeholder="http://127.0.0.1:3000"></label><label><span data-i18n="launchMode">启动方式</span><select id="qq-mode"><option value="external" data-i18n="external">外部进程</option><option value="managed" data-i18n="managed">由本程序管理</option><option value="disabled" data-i18n="disabled">禁用</option></select></label>
+        <label><span data-i18n="ingress">接收方式</span><select id="qq-ingress"><option value="callback">Callback</option><option value="websocket">WebSocket</option></select></label><label><span data-i18n="websocketUrl">WebSocket 地址</span><input id="qq-websocket" type="url" placeholder="ws://127.0.0.1:3001"></label>
+        <label><span data-i18n="botIdentity">Bot QQ / 身份提示</span><input id="qq-bot" autocomplete="off"></label><label><span data-i18n="callbackPurpose">Callback Secret 用途名</span><input id="qq-callback-purpose" autocomplete="off" placeholder="qq.callback"></label><label><span data-i18n="outboundPurpose">出站 Secret 用途名</span><input id="qq-outbound-purpose" autocomplete="off" placeholder="qq.outbound"></label>
+        <label><span data-i18n="textLimit">单段文本上限</span><input id="qq-part-limit" type="number" min="1" value="1500"></label><label><span data-i18n="timeout">请求超时（秒）</span><input id="qq-timeout" type="number" min="1" value="10"></label><label><span data-i18n="voiceTimeout">语音发送超时（秒）</span><input id="qq-voice-timeout" type="number" min="1" max="120" value="60"></label><label><span data-i18n="executableRef">托管可执行文件</span><input id="qq-executable" autocomplete="off"></label><label><span data-i18n="approvalId">托管批准 ID</span><input id="qq-approval" autocomplete="off"></label>
+        <label class="checkbox"><input id="qq-outbound" type="checkbox"><span data-i18n="enableOutbound">允许发送 QQ 消息</span></label><div class="actions span-2"><button type="submit" data-i18n="saveQq">新建 QQ 配置</button><button id="qq-refresh" type="button" class="secondary" data-i18n="refresh">刷新状态</button></div>
+      </form><div id="qq-endpoints"></div>
+      <h3 data-i18n="secretProvider">QQ SecretRef</h3><form id="secret-form" class="grid-form"><label><span data-i18n="purpose">用途名</span><input id="secret-purpose" required autocomplete="off"></label><label><span data-i18n="secret">密钥（仅写入，不回显）</span><input id="secret-value" type="password" required autocomplete="new-password"></label><button type="submit" data-i18n="storeSecret">保存密钥</button></form><p id="secret-status" data-i18n="noSecret">尚未选择密钥</p>
+      <h3 data-i18n="managedApproval">托管进程批准</h3><form id="approval-form" class="grid-form"><label><span data-i18n="executableRef">可执行文件</span><input id="approval-subject" required autocomplete="off"></label><label><span data-i18n="capability">权限</span><select id="approval-capability"><option>endpoint.manage</option><option>process.spawn</option></select></label><button type="submit" data-i18n="approveHour">批准 1 小时</button></form>
+    </section>
+    <section class="panel view hidden" id="view-services"><h2 data-i18n="servicesTitle">外部服务</h2><p data-i18n="servicesHint">OCR、TTS、Compiler 与模型统一 Endpoint 状态；QQ 请在 QQ 控制页配置。</p><form id="endpoint-form" class="grid-form"><label><span data-i18n="kind">类型</span><select id="endpoint-kind"><option>model</option><option>ocr</option><option>tts</option><option>compiler</option></select></label><label><span data-i18n="serviceAddress">服务地址</span><input id="endpoint-address" type="url" required></label><label>主模型 ID<input id="endpoint-model-id" autocomplete="off"></label><label>图像描述 Provider 池<select id="vision-provider-pool"><option value="disabled">disabled</option><option value="deepseek">DeepSeek（固定 deepseek-v4-flash-vision-exp）</option><option value="gpt">GPT 原生视觉</option></select></label><label>GPT 视觉模型 ID<input id="vision-model" autocomplete="off"></label><label>图像超时（秒）<input id="vision-timeout" type="number" min="1" max="120" value="30"></label><label>单图上限（MB）<input id="vision-max-mb" type="number" min="1" max="32" value="10"></label><label>允许 MIME（逗号分隔）<input id="vision-mimes" value="image/jpeg,image/png,image/webp,image/gif"></label><label><span data-i18n="launchMode">启动方式</span><select id="endpoint-mode"><option value="external" data-i18n="external">外部进程</option><option value="managed" data-i18n="managed">由本程序管理</option><option value="disabled" data-i18n="disabled">禁用</option></select></label><label><span data-i18n="executableRef">托管可执行文件</span><input id="endpoint-executable" autocomplete="off"></label><label><span data-i18n="approvalId">托管批准 ID</span><input id="endpoint-approval" autocomplete="off"></label><button type="submit" data-i18n="createEndpoint">新建服务</button></form><div id="endpoints"></div></section>
+    <section class="panel view hidden" id="view-resources"><h2 data-i18n="resourcesTitle">资源策略</h2><form id="resource-form" class="grid-form"><label>RAM MiB<input id="max-ram" type="number" min="0"></label><label>CPU <span data-i18n="cores">核心</span><input id="max-cpu" type="number" min="0"></label><label><span data-i18n="processes">进程数</span><input id="max-processes" type="number" min="0"></label><label><span data-i18n="duration">最长执行秒数</span><input id="max-duration" type="number" min="0"></label><label>Disk MiB<input id="max-disk" type="number" min="0"></label><button id="resource-preview" type="button" data-i18n="preview">预览并解释</button><button type="submit" data-i18n="publishPolicy">发布策略</button></form><pre id="resource-readback"></pre></section>
+    <section class="panel view hidden" id="view-deployment"><h2 data-i18n="deploymentTitle">部署与诊断</h2><dl><dt data-i18n="session">会话</dt><dd id="session">—</dd><dt data-i18n="model">模型</dt><dd id="model">unconfigured</dd></dl><div class="actions"><button data-deploy="start" data-i18n="start">启动</button><button data-deploy="restart" data-i18n="restart">重启</button><button data-deploy="stop" class="danger" data-i18n="stop">停止</button></div><pre id="deployment-readback"></pre><button id="refresh-diagnostics" data-i18n="refreshDiagnostics">刷新诊断</button><pre id="diagnostics"></pre></section>
+    <aside class="panel"><h2 data-i18n="currentStatus">当前状态</h2><p id="notice"></p><pre id="activity"></pre></aside>
+  </main><script src="/app.js" defer></script>
+</body></html>

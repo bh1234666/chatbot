@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>活跃对话监控 · 本地 Agent</title>
+  <link rel="stylesheet" href="/styles.css?v=search-monitor-20261006">
+</head>
+<body data-page="local-agent" data-local-view="monitor" class="la-page">
+<header class="la-topbar">
+  <div class="la-title-block"><h1>活跃对话</h1><span id="health" class="la-presence">连接中</span></div>
+  <nav class="la-top-actions" aria-label="主导航"><a class="la-nav-link" href="/local-agent">对话</a><a class="la-nav-link" href="/local-agent/workspace">工程与文件</a><a class="la-nav-link active" href="/local-agent/monitor" aria-current="page">运行监控</a><a class="la-nav-link" href="/qq-control">QQ 管理</a><a class="la-nav-link" href="/local-agent/settings">设置</a><button id="language-toggle" class="secondary" type="button">EN</button></nav>
+</header>
+
+<a class="la-skip-link" href="#main-content">跳转到主要内容</a><main id="main-content" class="la-content-page active-dialog-monitor-page">
+  <p id="monitor-sync" class="la-sync-status" role="status" aria-live="polite">正在读取运行状态…</p><section class="active-dialog-heading">
+    <div><h2>正在运行</h2><p>点击任务查看原始请求、工具输入与结果，以及最新运行状态。</p></div>
+    <div class="active-dialog-heading-actions"><span><strong id="qq-live-group-count">0</strong> 个活跃对话</span><span id="qq-live-observed">尚未读取</span><button id="monitor-refresh" type="button">刷新</button></div>
+  </section>
+
+  <section id="qq-live-groups" class="active-dialog-grid" aria-live="polite"></section>
+  <section id="qq-live-empty" class="active-dialog-empty hidden">
+    <strong>当前没有正在运行的对话</strong>
+    <span>浏览器或 QQ 对话开始执行后，会在这里出现一个窗口。</span>
+  </section>
+
+  <section id="qq-stalled-section" class="active-dialog-stalled hidden">
+    <div class="active-dialog-stalled-heading"><h3>未完成的回复与任务</h3><span>区分实际失败、等待输入与需要处理的任务</span></div>
+    <div id="qq-stalled-list" class="active-dialog-stalled-list"></div>
+  </section>
+
+  <dialog id="qq-live-user-dialog" class="la-detail-drawer active-dialog-detail">
+    <header class="qq-live-dialog-header">
+      <div><small id="qq-live-dialog-group">执行上下文</small><h2 id="qq-live-dialog-title">对话详情</h2></div>
+      <button id="qq-live-dialog-close" class="secondary" type="button">关闭</button>
+    </header>
+    <div class="qq-live-dialog-layout">
+      <section><h3>请求与回复</h3><div id="qq-live-turns" class="qq-live-turns"></div></section>
+      <aside class="qq-live-operation-panel">
+        <h3>当前状态</h3><div id="qq-live-operation-summary"></div>
+        <h3>工具调用 · 点击展开</h3><div id="qq-live-tools" class="qq-live-tools"></div>
+        <details><summary>最近运行事件 · 点击查看内容</summary><div id="qq-live-events" class="qq-live-events"></div></details>
+      </aside>
+    </div>
+  </dialog>
+
+  <span id="session" class="hidden"></span><span id="map-scope" class="hidden"></span><span id="model" class="hidden"></span>
+  <pre id="activity" class="hidden"></pre><p id="notice" class="la-page-notice" role="status" aria-live="polite"></p>
+</main>
+<script src="/i18n.js?v=frontend-workbench-1" defer></script>
+<script src="/local-agent.js?v=search-monitor-20261006" defer></script>
+</body>
+</html>

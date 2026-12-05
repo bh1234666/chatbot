@@ -1,0 +1,4 @@
+[
+  "CREATE INDEX domain_events_correlation_v1 ON domain_events(correlation_id)",
+  "CREATE INDEX domain_events_cancellation_v1 ON domain_events(event_type) WHERE event_type='generic.cancel_scope_committed'"
+]

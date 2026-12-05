@@ -1,0 +1,3 @@
+[
+  "CREATE TABLE retrieval_index_embedding_identities(deployment_id TEXT NOT NULL,owner_scope TEXT NOT NULL,domain_id TEXT NOT NULL,index_id TEXT NOT NULL,generation INTEGER NOT NULL,identity_json TEXT NOT NULL,PRIMARY KEY(deployment_id,owner_scope,domain_id,index_id,generation),FOREIGN KEY(deployment_id,owner_scope,domain_id,index_id,generation) REFERENCES retrieval_indexes(deployment_id,owner_scope,domain_id,index_id,generation))"
+]

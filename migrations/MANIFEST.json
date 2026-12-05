@@ -1,0 +1,167 @@
+{
+  "schema": "run009.sqlite-migrations/v1",
+  "spec_version": "5.0.0",
+  "checksum_algorithm": "SHA-256 over UTF-8 bytes of the ordered statements encoded as canonical JSON array with no insignificant whitespace and ensure_ascii=false",
+  "migrations": [
+    {
+      "migration_id": "MIG-0001",
+      "from_version": 0,
+      "to_version": 1,
+      "atomic": true,
+      "statement_count": 119,
+      "statements_file": "MIG-0001.statements.json",
+      "checksum_sha256": "C16D3920F6E4E627A7CBD937B8E4C71A81793D81B391A53CA9C624117715455D"
+    },
+    {
+      "migration_id": "MIG-0002",
+      "from_version": 1,
+      "to_version": 2,
+      "atomic": true,
+      "statement_count": 12,
+      "statements_file": "MIG-0002.statements.json",
+      "checksum_sha256": "460A5553B9905F19471362F47CBF39A6A6A42CD18C232A187CC0CDAFBF77BB6E"
+    },
+    {
+      "migration_id": "MIG-0003",
+      "from_version": 2,
+      "to_version": 3,
+      "atomic": true,
+      "statement_count": 15,
+      "statements_file": "MIG-0003.statements.json",
+      "checksum_sha256": "5380534145074F09A27AE188EBE24FD2A33BD523EFA61A049FCDD20780ACA8D1"
+    },
+    {
+      "migration_id": "MIG-0004",
+      "from_version": 3,
+      "to_version": 4,
+      "atomic": true,
+      "statement_count": 34,
+      "statements_file": "MIG-0004.statements.json",
+      "checksum_sha256": "A346819E2D47CCBFE815C31BA28F66E01F8488C259A860DED288E6C238BDE2A4"
+    },
+    {
+      "migration_id": "MIG-0005",
+      "from_version": 4,
+      "to_version": 5,
+      "atomic": true,
+      "statement_count": 4,
+      "statements_file": "MIG-0005.statements.json",
+      "checksum_sha256": "4BF2B502E12E655FFD369A005B1FE3594213055E86103EA92FE8492DBEA4B0F8"
+    },
+    {
+      "migration_id": "MIG-0006",
+      "from_version": 5,
+      "to_version": 6,
+      "atomic": true,
+      "statement_count": 1,
+      "statements_file": "MIG-0006.statements.json",
+      "checksum_sha256": "E08802495D1972FC00BC743B27B44D7ED8F73B31BD8B7DB90DB8112076186EBC"
+    },
+    {
+      "migration_id": "MIG-0007",
+      "from_version": 6,
+      "to_version": 7,
+      "atomic": true,
+      "statement_count": 5,
+      "statements_file": "MIG-0007.statements.json",
+      "checksum_sha256": "C3022CB2CF3F1324D8A50B7BCAC0B187B2A6B47639392B50384F4E64563A656B"
+    },
+    {
+      "migration_id": "MIG-0008",
+      "from_version": 7,
+      "to_version": 8,
+      "atomic": true,
+      "statement_count": 14,
+      "statements_file": "MIG-0008.statements.json",
+      "checksum_sha256": "40DD04D96619649E67A77952243CBAD751F4630936F77C8A48DAE2D44A1D1B7E"
+    },
+    {
+      "migration_id": "MIG-0009",
+      "from_version": 8,
+      "to_version": 9,
+      "atomic": true,
+      "statement_count": 1,
+      "statements_file": "MIG-0009.statements.json",
+      "checksum_sha256": "290EA34C7BF5953668C3156B3FC9F3D537B253068F198EC5FF72A21583F16A5A"
+    },
+    {
+      "migration_id": "MIG-0010",
+      "from_version": 9,
+      "to_version": 10,
+      "atomic": true,
+      "statement_count": 6,
+      "statements_file": "MIG-0010.statements.json",
+      "checksum_sha256": "1433ACC007EC47917E9361685AE2017734C570CF41977FAD3CEE8F2AB453FBD1"
+    },
+    {
+      "migration_id": "MIG-0011",
+      "from_version": 10,
+      "to_version": 11,
+      "atomic": true,
+      "statement_count": 1,
+      "statements_file": "MIG-0011.statements.json",
+      "checksum_sha256": "C2C3ED559168D7460D954E47FAE4D0E3DDA9EB34E972260E389A3D6A5BEC7D10"
+    },
+    {
+      "migration_id": "MIG-0012",
+      "from_version": 11,
+      "to_version": 12,
+      "atomic": true,
+      "statement_count": 2,
+      "statements_file": "MIG-0012.statements.json",
+      "checksum_sha256": "95A7BAB6B11EADBE8578B9F7BB349EAF20B15411297D169069BA952215AC29F7"
+    },
+    {
+      "migration_id": "MIG-0013",
+      "from_version": 12,
+      "to_version": 13,
+      "atomic": true,
+      "statement_count": 2,
+      "statements_file": "MIG-0013.statements.json",
+      "checksum_sha256": "6CF7F1590036D1F6CBDA3CA156B8699EDB3F7DD36696C2A381A0F159D284A807"
+    },
+    {
+      "migration_id": "MIG-0014",
+      "from_version": 13,
+      "to_version": 14,
+      "atomic": true,
+      "statement_count": 2,
+      "statements_file": "MIG-0014.statements.json",
+      "checksum_sha256": "36E6B7581B30A99754580665B2BF5058D5EB6D99903BADD990BE4D6965E8BD6E"
+    },
+    {
+      "migration_id": "MIG-0015",
+      "from_version": 14,
+      "to_version": 15,
+      "atomic": true,
+      "statement_count": 5,
+      "statements_file": "MIG-0015.statements.json",
+      "checksum_sha256": "C246B68DF37EE23F40642BE0AFCB11100289102C1521B921D31753D67654024F"
+    },
+    {
+      "migration_id": "MIG-0016",
+      "from_version": 15,
+      "to_version": 16,
+      "atomic": true,
+      "statement_count": 2,
+      "statements_file": "MIG-0016.statements.json",
+      "checksum_sha256": "0621088E13162F9B0FCF4ECBE9AF02C3721B84675C1C22D7BA835E7B3B25D083"
+    },
+    {
+      "migration_id": "MIG-0017",
+      "from_version": 16,
+      "to_version": 17,
+      "atomic": true,
+      "statement_count": 2,
+      "statements_file": "MIG-0017.statements.json",
+      "checksum_sha256": "B9DE6DE608AB524F8BFF9930ED73E4398A2F7ED2FF912EBD53C4BA1D2C55572F"
+    }
+  ],
+  "rules": [
+    "exclusive BEGIN EXCLUSIVE migration lease",
+    "schema version and checksum ledger commit in the same transaction",
+    "applied migration checksum mismatch fails readiness",
+    "failed migration rolls back completely",
+    "applied migration files are immutable"
+  ]
+}

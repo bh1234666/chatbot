@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>QQ 控制中心 · Run-009</title>
+  <link rel="stylesheet" href="/styles.css?v=qq-layout-20260923">
+</head>
+<body data-page="qq-control" class="la-page">
+<header class="la-topbar">
+  <div class="la-title-block"><h1>QQ 控制中心</h1><span id="health" class="la-presence pending">连接中</span></div>
+  <nav class="la-top-actions" aria-label="主导航"><a class="la-nav-link" href="/local-agent">对话</a><a class="la-nav-link" href="/local-agent/workspace">工程与文件</a><a class="la-nav-link" href="/local-agent/monitor">运行监控</a><a class="la-nav-link active" href="/qq-control" aria-current="page">QQ 管理</a><a class="la-nav-link" href="/local-agent/settings">设置</a><button id="language-toggle" class="secondary" type="button">EN</button></nav>
+</header>
+<nav class="category-nav qq-nav" aria-label="QQ 管理分类">
+  <button type="button" data-section="status" class="active">登录与运行</button>
+  <button type="button" data-section="groups">QQ群管理</button>
+  <button type="button" data-section="archives">存档与人设</button>
+  <button type="button" data-section="recent">最近会话</button>
+  <button type="button" data-section="logs">QQ 日志与诊断</button>
+  <button type="button" data-section="advanced">高级 Endpoint</button>
+</nav>
+<a class="la-skip-link" href="#main-content">跳转到主要内容</a><main id="main-content" class="qq-main">
+  <aside class="panel qq-activity" aria-label="操作结果"><div class="qq-activity-line"><h2>操作结果</h2><p id="notice" role="status">正在连接控制面……</p></div><p id="activity-summary" class="muted" aria-live="polite">尚无操作结果。</p><details id="activity-details"><summary>查看操作详情</summary><pre id="activity"></pre></details></aside>
+  <section class="panel page-section" id="section-status">
+    <div class="section-title"><div><h2>QQ 登录与运行状态</h2><p>状态来自 NapCat/OneBot 的实时回读；未观察或未登录绝不显示在线。</p></div><button id="refresh-status" class="secondary" type="button">刷新状态</button></div>
+    <div id="qq-connection-summary" class="qq-state-banner status offline">NOT_CONNECTED · UNVERIFIED</div>
+    <div id="qq-login-cards" class="card-list"></div>
+    <article class="data-card qq-login-note">
+      <h3>登录说明</h3>
+      <p>当前安装已核实的远程接口为 OneBot <code>get_status</code> 与 <code>get_login_info</code>。二维码/设备确认由 NapCat 自己的登录界面或 QQ 窗口完成。</p>
+          <p>部署会自动发现本机 NapCat 与其 WebUI；点击主按钮即可打开真实登录流程。二维码、设备凭据和 WebUI 令牌不会写入产品日志、API 或页面历史。</p>
+    </article>
+  </section>
+
+  <section class="panel page-section hidden" id="section-groups">
+    <div class="section-title"><div><h2>QQ群管理</h2><p>为群选择 Archive（人设与记忆）和 QQ Endpoint；加入后该人设才能在群里参与。</p></div><button id="refresh-groups" class="secondary" type="button">刷新</button></div>
+    <form id="group-join-form" class="grid-form qq-compact-form">
+      <label>QQ群号<input id="group-id" inputmode="numeric" pattern="[0-9]+" required></label>
+      <label>Archive（人设与记忆）<select id="group-archive" required></select></label>
+      <label>QQ Endpoint<select id="group-endpoint"><option value="">暂不绑定 Endpoint</option></select></label>
+      <button type="submit">加入 / 恢复参与</button>
+    </form>
+    <section class="qq-participation" aria-labelledby="qq-participation-title">
+      <h3 id="qq-participation-title">QQ 主动巡查全局限制</h3>
+      <p>是否主动巡查、主动程度和参与意愿属于人设属性，在“存档与人设”中设置。这里只统一设置所有 QQ 群的冷却和额度；回复时是否 @ 以及 @ 谁始终由 LLM 自主决定。</p>
+      <form id="interaction-policy-form" class="grid-form qq-compact-form">
+        <input id="policy-version" type="hidden" value="0">
+        <label>主动巡逻冷却（秒，0=无冷却）<input id="policy-cooldown" type="number" min="0" max="86400" value="0"></label>
+        <label>主动巡逻每日上限（0=不限）<input id="policy-daily-limit" type="number" min="0" max="1000" value="0"></label>
+        <details class="span-2">
+          <summary><strong>高级后台理解设置（通常无需修改）</strong></summary>
+          <p class="muted">这些是后台图片/文件理解的资源参数，不是 QQ 回复或发送限制。0 表示不限额。</p>
+          <div class="grid-form qq-compact-form">
+            <label class="checkbox"><input id="policy-background-enabled" type="checkbox" checked><span>后台理解未 @ 消息</span></label>
+            <label class="checkbox"><input id="policy-background-idle" type="checkbox" checked><span>仅空闲时处理</span></label>
+            <label>理解策略<select id="policy-background-strategy"><option value="vision-supplement">图像语义补充</option><option value="ocr-only">仅文字提取</option></select></label>
+            <label>后台优先级<input id="policy-background-priority" type="number" min="-100" max="100" value="10"></label>
+            <label>后台并发<input id="policy-background-concurrency" type="number" min="1" max="4" value="1"></label>
+            <label>排队上限<input id="policy-background-queue" type="number" min="1" max="256" value="32"></label>
+            <label>每小时任务上限（0=不限）<input id="policy-background-hourly" type="number" min="0" max="256" value="0"></label>
+            <label>预算隔离范围<input id="policy-background-budget-scope" value="owner_scope+endpoint_id+archive_id" readonly></label>
+            <label>每日任务上限（0=不限）<input id="policy-background-daily-jobs" type="number" min="0" max="10000" value="0"></label>
+            <label>每日 token 上限（0=不限）<input id="policy-background-daily-tokens" type="number" min="0" max="100000000" value="0"></label>
+            <label>单任务 token 上限<input id="policy-background-max-tokens" type="number" min="256" max="100000" value="8000"></label>
+            <label>记忆 TTL（秒）<input id="policy-background-ttl" type="number" min="60" max="604800" value="3600"></label>
+            <label class="checkbox"><input id="policy-background-file-content" type="checkbox"><span>读取文件内容（谨慎）</span></label>
+          </div>
+        </details>
+        <div class="actions span-2"><button id="policy-read" class="secondary" type="button">读取全局设置</button><button type="submit">保存全局设置</button></div>
+      </form>
+      <details><summary>技术配置</summary><pre id="interaction-policy-readback" class="la-code-panel" aria-live="polite">尚未读取 QQ 全局巡查设置。</pre></details>
+      <div class="actions"><button id="background-media-jobs-read" class="secondary" type="button">读取后台任务状态</button></div>
+      <pre id="background-media-jobs-readback" class="la-code-panel" aria-live="polite">尚未读取后台任务状态。</pre>
+    </section>
+    <div id="group-list" class="card-list"></div>
+  </section>
+
+  <section class="panel page-section hidden" id="section-archives">
+    <div class="section-title qq-archive-heading">
+      <div><h2>存档与人设</h2><p>管理每个群的记忆、人物设定与音色。</p></div>
+      <div class="actions"><button id="new-persona" class="secondary" type="button">新建人设</button><button id="new-archive" class="secondary" type="button">新建存档</button><button id="refresh-archives" class="secondary" type="button">刷新</button></div>
+    </div>
+    <div class="qq-column-pair qq-archive-columns">
+      <section aria-labelledby="archive-list-title"><div class="qq-list-heading"><h3 id="archive-list-title">群聊存档</h3><span id="archive-count" class="qq-count"></span></div><p class="qq-section-hint">独立保存群聊记忆、心情、印象与资助记录。</p><div id="archive-list" class="card-list"></div></section>
+      <section aria-labelledby="persona-list-title"><div class="qq-list-heading"><h3 id="persona-list-title">人物设定</h3><span id="persona-count" class="qq-count"></span></div><p class="qq-section-hint">查看已发布的性格、表达习惯与固定音色。</p><div id="persona-list" class="card-list"></div></section>
+    </div>
+    <section id="archive-token-funding" class="archive-state-panel" hidden aria-labelledby="archive-funding-title">
+      <div class="section-title"><h3 id="archive-funding-title" data-funding-title tabindex="-1">功德榜</h3><div class="actions"><button type="button" class="secondary" data-funding-refresh>刷新功德榜</button><button type="button" class="secondary" data-funding-close>收起</button></div></div>
+      <p class="muted" data-funding-scope></p>
+      <p>记录此存档的 Token 资金来源，按 QQ 号识别，单位为人民币。填写累计资助总额；保存会替换该账号的原登记金额，设为 0 可清零。其他存档分别记录。</p>
+      <p data-funding-total></p>
+      <p class="muted" data-funding-status aria-live="polite"></p>
+      <form class="grid-form qq-compact-form" data-funding-settings-form>
+        <label><span>向模型注入功德榜</span><input type="checkbox" data-funding-enabled></label>
+        <label><span>向模型注入官方 API 余额与消耗估算</span><input type="checkbox" data-balance-enabled></label>
+        <p class="muted">余额仅在当前使用 DeepSeek 官方 API 时可用。关闭余额后不查询、不注入；关闭功德榜不删除资助记录。共享 API 账号预算不代表此存档独享。</p>
+        <label>给模型的余额说明<textarea data-balance-explanation maxlength="4000" rows="5" required></textarea></label>
+        <button type="submit" data-funding-settings-save disabled>保存注入设置</button>
+        <p class="muted" data-funding-settings-summary></p>
+      </form>
+      <form class="grid-form qq-compact-form" data-funding-form>
+        <label>资助者 QQ 号<input data-funding-qq inputmode="numeric" pattern="[1-9][0-9]{0,31}" maxlength="32" required></label>
+        <label>累计资助金额（元人民币）<input data-funding-amount inputmode="decimal" maxlength="13" placeholder="0.00" required></label>
+        <button type="submit" data-funding-save disabled>保存金额</button>
+      </form>
+      <div class="card-list" data-funding-list></div>
+    </section>
+    <section id="archive-persona-state" class="archive-state-panel" hidden aria-labelledby="archive-state-title">
+      <div class="section-title"><h3 id="archive-state-title" data-state-title tabindex="-1">存档中的人设与记忆</h3><button type="button" class="secondary" data-state-close>收起</button></div>
+      <p class="muted" data-state-status aria-live="polite"></p>
+      <form class="grid-form qq-compact-form" data-state-form>
+        <label>查看成员印象<input data-state-user inputmode="numeric" pattern="[0-9]{1,32}" maxlength="32" placeholder="成员 QQ 号，可留空"></label>
+        <button type="submit">刷新此存档状态</button>
+      </form>
+      <div class="archive-state-grid" data-state-cards></div>
+      <div data-state-pending></div>
+      <h4>最近的人设变迁</h4>
+      <div data-state-history></div>
+    </section>
+    <div class="qq-management-tools"><h3>设置与导入</h3>
+    <details id="persona-editor" class="qq-management-form"><summary><strong>编辑与新建人设</strong><span class="qq-summary-hint">展开设置</span></summary>
+      <p>保存发布中人设会生成下一草稿版本；校验、发布后可立即建立 Archive 并切换群，无需重启。隐藏指令只写入服务端，页面不会读回。</p>
+      <form id="persona-form" class="grid-form qq-compact-form">
+        <input id="persona-edit-id" type="hidden"><input id="persona-edit-version" type="hidden">
+        <label class="span-2">总体人物描述<textarea id="persona-generation-brief" maxlength="6000" rows="4" placeholder="只写大致身份、性格和你希望它在群里怎样表现即可"></textarea></label>
+        <label class="span-2">自动完善偏好（可选）<textarea id="persona-generation-guidance" maxlength="2000" rows="2" placeholder="例如：细节丰富、关系边界明确；或保留更多自由度，不要写得太死"></textarea></label>
+        <div class="actions span-2"><button id="persona-auto-fill" class="secondary" type="button">调用 LLM 自动完善并回填</button><span id="persona-auto-fill-status" class="muted"></span></div>
+        <label>Stable ID<input id="persona-stable-id" maxlength="128" pattern="[A-Za-z0-9][A-Za-z0-9._:-]{0,127}" required></label>
+        <label>名称<input id="persona-name-input" maxlength="120" required></label>
+        <label>别名<input id="persona-alias-input" maxlength="120" required></label>
+        <label class="span-2">描述文本<textarea id="persona-description" maxlength="4000" rows="3"></textarea></label>
+        <label>回复风格<select id="persona-response-style"><option value="natural">自然</option><option value="concise">简洁</option><option value="detailed">详细</option><option value="playful">活泼</option><option value="formal">正式</option></select></label>
+        <label>详细程度（0–5）<input id="persona-verbosity" type="number" min="0" max="5" value="2"></label>
+        <label>主动程度（0–5）<input id="persona-initiative" type="number" min="0" max="5" value="2"></label>
+        <label>情感表现（0–5）<input id="persona-emotion" type="number" min="0" max="5" value="2"></label>
+        <label>社交风格<select id="persona-social-style"><option value="reserved">克制</option><option value="warm" selected>温和</option><option value="outgoing">外向</option><option value="playful">活泼</option><option value="formal">正式</option></select></label>
+        <label>幽默程度（0–5）<input id="persona-humor" type="number" min="0" max="5" value="2"></label>
+        <label>共情程度（0–5）<input id="persona-empathy" type="number" min="0" max="5" value="3"></label>
+        <label>表达立场（0–5）<input id="persona-assertiveness" type="number" min="0" max="5" value="2"></label>
+        <label>Emoji 频率（0–5）<input id="persona-emoji-frequency" type="number" min="0" max="5" value="1"></label>
+        <label>自我披露程度（0–5）<input id="persona-self-disclosure" type="number" min="0" max="5" value="1"></label>
+        <label class="checkbox"><input id="persona-proactive-enabled" type="checkbox"><span>允许人设自主发言</span></label>
+        <label>无人 @ 时参与意愿（0–100，不是抽签概率）<input id="persona-unmentioned-probability" type="number" min="0" max="100" value="55"></label>
+        <label class="checkbox"><input id="persona-feedback" type="checkbox" checked><span>长任务允许中间反馈</span></label>
+        <label>语音回复倾向（0–100%）<input id="persona-voice-preference" type="number" min="0" max="100" value="0"></label>
+        <label class="checkbox"><input id="persona-voice-forbidden" type="checkbox"><span>禁止所有语音工具（-1）</span></label>
+        <label>音色方式<select id="persona-voice-mode"><option value="disabled">兼容旧配置（仍须配置人设音色）</option><option value="design">人设音色描述</option><option value="clone">固定参考音频</option><option value="auto">按人设描述合成</option></select></label>
+        <p class="muted span-2">语音消息和音频文件始终使用当前人设音色。模型可调整情绪、语速和表达方式；语音倾向为 0 时仍可响应用户的语音要求，-1 才禁止语音工具。只有本地助手工作过程可以设计或克隆其他音色。</p>
+        <label>音色版本<input id="persona-voice-version" type="number" min="1" value="1"></label>
+        <label class="span-2">音色描述<textarea id="persona-voice-description" maxlength="2000" rows="2" placeholder="例如：年轻女性，中高音，语速自然，温和但有活力"></textarea></label>
+        <label>克隆参考音频<input id="persona-voice-sample-file" type="file" accept="audio/*"></label>
+        <label>音频 ArtifactRef<input id="persona-voice-sample-ref" maxlength="500" placeholder="上传后自动填写" readonly></label>
+        <label class="span-2">参考音频原文<textarea id="persona-voice-sample-transcript" maxlength="4000" rows="2"></textarea></label>
+        <label class="span-2">当前音色身份<input id="persona-voice-identity" readonly placeholder="保存后由系统生成"></label>
+        <fieldset class="span-2">
+          <legend><strong>人格动力学</strong></legend>
+          <p class="muted">这些参数描述长期性格变化的节奏，不是当前心情。0–100 越高表示越稳定、敏感、持久或明显；保存后随 Persona 版本固定，运行中的对话只能在边界内缓慢变化，不能自行改写。</p>
+          <div class="actions"><button id="persona-dynamics-assistant-preset" class="secondary" type="button">Assistant / Robot 稳定预设</button><button id="persona-dynamics-human-preset" class="secondary" type="button">真人连续波动预设</button></div>
+          <div class="grid-form qq-compact-form">
+            <label>动力学版本<input id="persona-dynamics-version" type="number" min="1" value="1" required></label>
+            <label>情绪稳定性（0–100）<input id="persona-emotional-stability" type="number" min="0" max="100" value="90"></label>
+            <label>事件敏感度 / 反应性（0–100）<input id="persona-event-sensitivity" type="number" min="0" max="100" value="20"></label>
+            <label>恢复速度（0–100）<input id="persona-recovery-rate" type="number" min="0" max="100" value="65"></label>
+            <label>时间衰减速度（0–100）<input id="persona-decay-rate" type="number" min="0" max="100" value="35"></label>
+            <label>基线心境（-100–100）<input id="persona-baseline-valence" type="number" min="-100" max="100" value="0"></label>
+            <label>基线活跃度（0–100）<input id="persona-baseline-arousal" type="number" min="0" max="100" value="25"></label>
+            <label>基线精力（0–100）<input id="persona-baseline-energy" type="number" min="0" max="100" value="55"></label>
+            <label>观念持久性（0–100）<input id="persona-belief-persistence" type="number" min="0" max="100" value="45"></label>
+            <label>观念更新门槛（0–100）<input id="persona-belief-update-threshold" type="number" min="0" max="100" value="60"></label>
+            <label>关系可塑性（0–100）<input id="persona-relationship-plasticity" type="number" min="0" max="100" value="20"></label>
+            <label>表达强度（0–100）<input id="persona-expression-intensity" type="number" min="0" max="100" value="25"></label>
+            <label>冲突耐受（0–100）<input id="persona-conflict-tolerance" type="number" min="0" max="100" value="80"></label>
+            <label>语音 / 文字联动<select id="persona-voice-text-link"><option value="linked">一致联动</option><option value="independent">各自独立</option><option value="voice_softer">语音更柔和</option><option value="text_softer">文字更柔和</option></select></label>
+            <label class="span-2">当前动力学身份<input id="persona-dynamics-identity" readonly placeholder="保存后显示版本与 fingerprint"></label>
+          </div>
+          <p class="muted">当前群体状态和对单个用户的关系状态只在 Operator 诊断中只读展示，不在这里直接改分数。</p>
+        </fieldset>
+        <label>关系距离<select id="persona-relationship-style"><option value="distant">疏离</option><option value="balanced" selected>平衡</option><option value="familiar">熟络</option></select></label>
+        <label>冲突处理<select id="persona-conflict-style"><option value="avoidant">回避</option><option value="calm" selected>冷静</option><option value="direct">直接</option><option value="playful">玩笑化解</option></select></label>
+        <label>称呼方式<select id="persona-addressing-style"><option value="contextual">按语境</option><option value="nickname">昵称</option><option value="qq_name">群名片</option><option value="formal">正式称呼</option></select></label>
+        <label class="span-2">语言习惯与口头禅<textarea id="persona-speech-traits" maxlength="2000" rows="2"></textarea></label>
+        <label class="span-2">兴趣与偏好<textarea id="persona-interests" maxlength="4000" rows="2"></textarea></label>
+        <label class="span-2">社交边界与避免事项<textarea id="persona-boundaries" maxlength="4000" rows="2"></textarea></label>
+        <label>语料模式<select id="persona-corpus-mode"><option value="none">不接入</option><option value="default">默认审计语料</option><option value="custom">已注册自定义语料</option></select></label>
+        <label>已注册 Corpus ID<input id="persona-corpus-id" maxlength="128" placeholder="custom 模式必填；语料需在独立 Corpus 功能注册"></label>
+        <label class="span-2">语料接入上下文（系统只读）<textarea id="persona-corpus-context" rows="3" readonly></textarea></label>
+        <label>公开能力（逗号分隔）<input id="persona-capabilities-input" placeholder="chat, qq"></label>
+        <label class="span-2">隐藏人设指令（写入后不可读回）<textarea id="persona-system-prompt" rows="5" placeholder="新建时必填；编辑时留空表示保持原内容"></textarea></label>
+        <div class="actions span-2"><button type="submit">保存人设</button><button id="persona-form-reset" class="secondary" type="button">新建 / 清空</button></div>
+      </form>
+    </details>
+    <details><summary><strong>直接导入 JSON</strong></summary>
+      <p>兼容 system_prompt、persona_prompt、prompt、content 及旧版 intermediate_feedback_preference；预览不会显示隐藏指令正文。</p>
+      <input id="persona-import-file" type="file" accept="application/json,.json">
+      <textarea id="persona-import-json" rows="8" placeholder='{"stable_id":"my-persona","name":"我的人设","system_prompt":"..."}'></textarea>
+      <div class="actions"><button id="persona-import-preview" class="secondary" type="button">校验并预览</button><button id="persona-import-commit" type="button" disabled>确认导入草稿</button></div>
+      <pre id="persona-import-readback" class="la-code-panel" aria-live="polite">尚未导入。</pre>
+    </details>
+    <details><summary><strong>独立 Corpus 配置（只读源）</strong></summary>
+      <p>这里只注册已经脱敏审计的 L2/L3 文件路径。Persona 编辑器只能选择 Corpus ID，不能创建或修改语料内容；L1 永远禁止。</p>
+      <form id="corpus-form" class="grid-form qq-compact-form">
+        <label>Corpus ID<input id="corpus-id" maxlength="128" required></label>
+        <label>层级<select id="corpus-tier"><option value="L2">L2 风格/知识</option><option value="L3">L3 脱敏实例</option></select></label>
+        <label>只读路径<input id="corpus-path" required></label>
+        <label>格式<select id="corpus-format"><option value="jsonl">JSONL</option><option value="sqlite_fts">SQLite FTS</option></select></label>
+        <label>FTS 路径（可选）<input id="corpus-fts-path"></label>
+        <label>预期 SHA-256（可选）<input id="corpus-sha256" maxlength="64"></label>
+        <label>身份置信度<select id="corpus-confidence"><option>unknown</option><option>low</option><option>medium</option><option>high</option></select></label>
+        <label class="checkbox"><input id="corpus-default" type="checkbox"><span>作为默认语料</span></label>
+        <button type="submit">注册并校验只读语料</button>
+      </form>
+      <div id="corpus-list" class="card-list"></div>
+    </details>
+    <details id="archive-creator" class="qq-management-form"><summary><strong>新建存档</strong><span class="qq-summary-hint">选择已发布人设</span></summary>
+    <form id="archive-form" class="grid-form qq-compact-form">
+      <label>Archive 名称<input id="archive-name" maxlength="120" required></label>
+      <label>已发布 Persona<select id="archive-persona" required></select></label>
+      <button type="submit">创建并设为当前 Archive</button>
+    </form>
+    </details>
+    </div>
+  </section>
+
+  <section class="panel page-section hidden" id="section-recent">
+    <div class="section-title"><div><h2>最近 QQ 会话</h2><p>仅显示授权群的消息标识、执行状态与水位，不显示隐藏指令或内部上下文。</p></div><button id="refresh-recent" class="secondary" type="button">刷新</button></div>
+    <form id="recent-form" class="filter-row qq-recent-filter"><select id="recent-group"></select><select id="recent-limit"><option>15</option><option>30</option><option>60</option></select></form>
+    <div id="recent-list" class="card-list"></div>
+  </section>
+
+  <section class="panel page-section hidden" id="section-logs">
+    <div class="section-title"><div><h2>QQ 日志与错误诊断</h2><p>只合并 QQ transport / inbox / delivery / group / persona / control / diagnostic 事件，不混入 Web Agent 日志。</p></div><button id="refresh-logs" class="secondary" type="button">刷新</button></div>
+    <div class="filter-row qq-log-filter">
+      <select id="log-category"><option value="">全部 QQ 类别</option><option>transport</option><option>inbox</option><option>delivery</option><option>group</option><option>persona</option><option>control</option><option>diagnostic</option></select>
+      <select id="log-level"><option value="">全部级别</option><option>INFO</option><option>ERROR</option></select>
+      <input id="log-search" placeholder="按事件、群号、Endpoint、状态筛选">
+    </div>
+    <div id="qq-logs" class="log-view"></div>
+  </section>
+
+  <section class="panel page-section hidden" id="section-advanced">
+    <div class="section-title"><div><h2>高级 Endpoint 配置</h2><p>日常操作请使用前面的群组、Archive 和日志；这里仅管理 NapCat 传输适配。</p></div><button id="refresh-endpoints" class="secondary" type="button">刷新</button></div>
+    <form id="endpoint-form" class="grid-form">
+      <label>NapCat OneBot HTTP<input id="endpoint-address" type="url" required placeholder="http://127.0.0.1:5700"></label>
+      <label>运行方式<select id="endpoint-mode"><option value="external">external</option><option value="managed">managed</option><option value="disabled">disabled</option></select></label>
+      <label>接收方式<select id="endpoint-ingress"><option value="callback">callback</option><option value="websocket">websocket</option></select></label>
+      <label>WebSocket URL<input id="endpoint-websocket" type="url"></label>
+      <label>Bot Identity（可空，登录后回读）<input id="endpoint-bot"></label>
+      <label>本机登录界面 URL（可空）<input id="endpoint-login-ui" type="url" placeholder="http://127.0.0.1:6099"></label>
+      <label>Callback SecretRef Purpose<input id="endpoint-callback-purpose"></label>
+      <label>Outbound SecretRef Purpose<input id="endpoint-outbound-purpose"></label>
+      <label>消息分段上限<input id="endpoint-part-limit" type="number" min="1" max="10000" value="1500"></label>
+      <label>超时秒数<input id="endpoint-timeout" type="number" min="1" max="120" value="10"></label>
+      <label>语音发送超时秒数<input id="endpoint-voice-timeout" type="number" min="1" max="120" value="60"></label>
+      <label>私聊任务使用的 Archive<select id="endpoint-private-archive"><option value="">未授权私聊任务</option></select></label>
+      <label>允许私聊的 QQ 号（逗号分隔）<input id="endpoint-private-users" placeholder="例如 12345678, 87654321"></label>
+      <p class="hint">选择 Archive 后，仅列表中的用户可以在私聊中执行任务。保存后须校验并发布。</p>
+      <label class="checkbox"><input id="endpoint-outbound" type="checkbox" checked><span>允许真实出站发送</span></label>
+      <div class="actions"><button id="endpoint-submit" type="submit">创建 QQ Endpoint 草稿</button><button id="endpoint-reset" class="secondary hidden" type="button">取消编辑</button></div>
+    </form>
+    <div id="endpoint-list" class="card-list"></div>
+    <h3>群自动回复授权</h3>
+    <p class="muted">这里只决定哪些已加入的群允许回复，不是频率或额度限制。到期时间留空即长期有效。</p>
+    <form id="recipient-grant-form" class="grid-form qq-compact-form">
+      <label>QQ Endpoint<select id="grant-endpoint" required></select></label>
+      <label>QQ群号<input id="grant-recipient" inputmode="numeric" pattern="[0-9]+" required></label>
+      <label class="checkbox"><input id="grant-kind-text" type="checkbox" checked><span>text</span></label>
+      <label class="checkbox"><input id="grant-kind-file" type="checkbox" checked><span>file</span></label>
+      <label class="checkbox"><input id="grant-auto-reply" type="checkbox" checked><span>允许此群自动回复</span></label>
+      <details class="span-2"><summary><strong>高级授权记录（通常无需修改）</strong></summary>
+        <div class="grid-form qq-compact-form">
+          <label>到期时间（留空=长期有效）<input id="grant-expiry" type="datetime-local"></label>
+          <label>用途说明<input id="grant-reason" maxlength="500" value="本地正式运行" required></label>
+          <label>运行范围<input id="grant-scope" maxlength="200" value="production-local" required></label>
+        </div>
+      </details>
+      <button type="submit">保存群授权</button>
+    </form>
+    <button id="refresh-grants" class="secondary" type="button">刷新 Grants</button>
+    <div id="recipient-grant-list" class="card-list"></div>
+    <h3>SecretRef</h3>
+    <form id="secret-form" class="grid-form qq-compact-form">
+      <label>Purpose<input id="secret-purpose" required></label>
+      <label>Secret<input id="secret-value" type="password" autocomplete="new-password" required></label>
+      <button type="submit">安全保存</button>
+    </form>
+    <p id="secret-status" class="muted"></p>
+  </section>
+
+</main>
+<script src="/i18n.js?v=frontend-workbench-1" defer></script><script src="/archive-persona-state.js?v=persona-growth-r145" defer></script><script src="/archive-token-funding.js?v=token-funding-balance-20261024" defer></script><script src="/qq-control.js?v=qq-layout-20260923" defer></script>
+</body>
+</html>
