@@ -13,7 +13,7 @@ import subprocess
 from src.application.artifacts.ports import LocalDerivationNotApplied, LocalDerivationNoText
 
 from backend.document_extraction import DocumentExtractionAdapter
-from backend.local_ocr_provider import LocalUmiOCRProvider, LocalUmiOCRProviderError
+
 from src.domain.artifacts import ArtifactSignal, QualityDecision, QualityReport, TransformEffectResult
 from src.domain.capabilities import (
     CapabilityCost, CapabilityKind, CapabilityManifest, CapabilityPrecondition,
@@ -59,34 +59,7 @@ def _manifest(name, kind, inputs, outputs, effects, *, permissions=("artifact.de
 
 
 def local_ocr_endpoint(database_path, owner_scope):
-    from backend.specialist_only_profile import forbidden_tool
-    if forbidden_tool('media.ocr'):
-        raise LocalDocumentProviderUnavailable('Requested provider is not mounted')
-    with sqlite3.connect(database_path) as connection:
-        connection.row_factory=sqlite3.Row
-        # Match NativeExternalProviderOwner's existing exact-owner or current
-        # deployment-local provider visibility. Artifact ownership and media.ocr
-        # authorization remain with the original Artifact workflow.
-        scopes = [owner_scope]
-        if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='metadata'").fetchone():
-            deployment = connection.execute("SELECT value FROM metadata WHERE key='deployment_id'").fetchone()
-            if deployment is not None:
-                from backend.domain import scope_contains
-                deployment_scope = 'deployment/' + deployment['value']
-                if scope_contains(deployment_scope, owner_scope):
-                    scopes.append(deployment_scope)
-        rows=connection.execute("SELECT * FROM endpoints WHERE owner_scope IN (?,?) AND kind='ocr' "
-            "AND status='PUBLISHED' AND launch_mode!='disabled' "
-            "ORDER BY CASE WHEN owner_scope=? THEN 0 ELSE 1 END, endpoint_id",
-            (owner_scope, scopes[-1], owner_scope)).fetchall()
-    for row in rows:
-        configuration=json.loads(row['configuration_json'])
-        if LocalUmiOCRProvider.supports(row,configuration):
-            runtime, script = configuration.get('runtime_path'), configuration.get('script_path')
-            if (isinstance(runtime, str) and isinstance(script, str)
-                    and Path(runtime).is_file() and Path(script).is_file()):
-                return dict(row),configuration
-    raise LocalDocumentProviderUnavailable('same-owner or current-deployment local OCR endpoint is unavailable')
+    raise LocalDocumentProviderUnavailable('No bundled local OCR engine')
 
 
 class DocumentContentInspector:
@@ -163,7 +136,7 @@ class LocalDocumentText:
     def transform(self,*,step,inputs,contents,deadline):
         try:
             return self._transform(step=step,inputs=inputs,contents=contents,deadline=deadline)
-        except (LocalDocumentProviderUnavailable, LocalUmiOCRProviderError, subprocess.TimeoutExpired) as exc:
+        except (LocalDocumentProviderUnavailable, subprocess.TimeoutExpired) as exc:
             if self.kind not in {'image.ocr', 'pdf.ocr'}:
                 raise
             # This local adapter only reads input and returns bytes. A completed
@@ -185,34 +158,7 @@ class LocalDocumentText:
                 raise LocalDocumentProviderUnavailable('Document text does not meet the parser coverage floor')
             text=extracted.text
         else:
-            endpoint,configuration=local_ocr_endpoint(self.database_path,self.owner_scope)
-            images=[{'page':1,'content':raw}]
-            if self.kind=='pdf.ocr':
-                parsed=self.documents.extract(raw,'application/pdf')
-                count=int(parsed.quality['page_count'])
-                if not 1<=count<=512:
-                    raise LocalDocumentProviderUnavailable('PDF page count is unavailable or outside local OCR bounds')
-                images=(self.documents.render_pages(raw,[number])[0] for number in range(1,count+1))
-            for page in images:
-                remaining=(deadline-datetime.now(timezone.utc)).total_seconds()
-                if remaining<5:
-                    raise LocalDocumentProviderUnavailable('local OCR deadline exhausted')
-                effective=dict(configuration)
-                effective['timeout_seconds']=min(float(configuration.get('timeout_seconds',120)),remaining)
-                payload={'source':{'sha256':hashlib.sha256(page['content']).hexdigest(),
-                    'media_type':'image/png' if self.kind=='pdf.ocr' else inputs[0].media_claims[0],
-                    'content_base64':base64.b64encode(page['content']).decode('ascii')},
-                    'tier':'balanced','language':None,'layout':True}
-                recognized=LocalUmiOCRProvider.recognize(payload,effective)
-                text=recognized.get('text')
-                if type(text) is not str:
-                    raise LocalDocumentProviderUnavailable('local OCR returned no typed text')
-                if text.strip():parts.append(text.strip())
-            current,_=local_ocr_endpoint(self.database_path,self.owner_scope)
-            if (current['endpoint_id'],current['version'],current['configuration_json'])!=(
-                    endpoint['endpoint_id'],endpoint['version'],endpoint['configuration_json']):
-                raise LocalDocumentProviderUnavailable('local OCR endpoint changed during execution')
-            text='\n\n'.join(parts)
+            raise LocalDocumentProviderUnavailable('No bundled local OCR engine')
         if not text.strip():
             raise LocalDerivationNoText('NO_EXTRACTABLE_TEXT')
         return TransformEffectResult(content=text.encode('utf-8'),output_contracts=('text/plain',),region_map_ref=None)
