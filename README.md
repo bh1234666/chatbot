@@ -33,3 +33,5 @@ python legacy_checkout.py
 **第三方 TTS、OCR**：自行运行外部服务，在端点管理中创建对应 kind（tts 或 ocr）、launch_mode=external，address 指向服务的 HTTP POST 地址；验证并发布后启用。端点适配请求和 JSON 响应见 backend/external.py。停用端点即可关闭。公开版不附带开源插件实现、依赖安装包或模型权重。
 
 **自定义语音模块**：独立实现 backend/speech/contracts.py 的 speech-module/1 协议，在自己的组合入口调用 speech_modules.register，再由端点 configuration.speech_module 选择 provider_id。本地 ASR、嵌入 worker 等需另外提供，不属于核心启动依赖。
+
+**外部 ASR**：在 data/config.json 的 background_media_understanding 中启用后台感知，并设置 `"speech_transcription":{"enabled":true,"url":"http://127.0.0.1:8090/transcribe","timeout_seconds":60}`。重启后，服务接收 POST 的原始音视频字节（Content-Type 为实际媒体类型），成功时返回 HTTP 200 和 `{"text":"转写结果"}`。可用 api_key_env 指定 Bearer 密钥环境变量。远程服务须使用 HTTPS。未启用时不加载模型、不发请求。

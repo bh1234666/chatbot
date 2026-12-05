@@ -42,7 +42,7 @@ def authority(store,control,job_id,source_ref):
 def recall_speech(store,control,job_id,items):
     result=[]
     for item in items:
-        if not isinstance(item,dict) or item.get('provider')!='local_sensevoice':
+        if not isinstance(item,dict) or item.get('provider') not in {'local_sensevoice','external_asr'}:
             result.append(item);continue
         if item.get('status')!='ok':
             result.append({k:v for k,v in item.items() if k not in {'text','raw_text'}});continue
@@ -54,3 +54,60 @@ def recall_speech(store,control,job_id,items):
             result.append({'source_ref':item.get('source_ref'),'status':'unavailable','reason':'SPEECH_SOURCE_NO_LONGER_VISIBLE'})
     return result
 
+
+class ExternalASR:
+    supports_cancel = True
+
+    def __init__(self, store, control, config):
+        from urllib.parse import urlsplit
+        self.store, self.control = store, control
+        self.url = config['url']
+        url = urlsplit(self.url)
+        if not url.hostname or url.username or url.password or url.fragment or not (
+                url.scheme == 'https' or url.scheme == 'http' and url.hostname in ('localhost','127.0.0.1','::1')):
+            raise ValueError('ASR requires HTTPS or loopback HTTP')
+        self.timeout = max(1, min(300, int(config.get('timeout_seconds', 60))))
+        self.key_env = config.get('api_key_env')
+
+    def __call__(self, *, principal, media, cancel_event=None):
+        import http.client
+        from urllib.parse import urlsplit
+        ref = media.get('artifact_ref')
+        result = {'source_ref':ref, 'provider':'external_asr'}
+        job = principal.principal_id.removeprefix('dream-perception:')
+        conn = None
+        try:
+            bound, path = authority(self.store,self.control,job,ref)
+            limit = 64 * 1024 * 1024
+            if bound['byte_count'] > limit or not bound['media_type'].startswith(('audio/','video/')):
+                raise ValueError('unsupported source')
+            with Path(path).open('rb') as f:
+                audio = f.read(limit + 1)
+            if len(audio) != bound['byte_count'] or hashlib.sha256(audio).hexdigest() != bound['content_hash']:
+                raise ValueError('source changed')
+            url = urlsplit(self.url)
+            headers = {'Content-Type':bound['media_type'], 'Accept':'application/json'}
+            if self.key_env:
+                headers['Authorization'] = 'Bearer ' + os.environ[self.key_env]
+            if cancel_event and cancel_event.is_set():
+                raise ValueError('canceled')
+            cls = http.client.HTTPSConnection if url.scheme == 'https' else http.client.HTTPConnection
+            conn = cls(url.hostname, url.port, timeout=self.timeout)
+            conn.request('POST', (url.path or '/') + ('?' + url.query if url.query else ''), audio, headers)
+            response = conn.getresponse()
+            if response.status != 200:
+                raise ValueError('service rejected request')
+            raw = response.read(1048577)
+            if len(raw) > 1048576:
+                raise ValueError('response too large')
+            text = json.loads(raw)['text']
+            if not isinstance(text,str) or not text.strip():
+                raise ValueError('empty transcript')
+            if authority(self.store,self.control,job,ref)[0] != bound or cancel_event and cancel_event.is_set():
+                raise ValueError('source no longer available')
+            return {**result,'status':'ok','text':text,'source_binding':bound,'untrusted_data':True}
+        except (DomainFault,ValueError,TypeError,KeyError,OSError,http.client.HTTPException):
+            return {**result,'status':'degraded','reason':'EXTERNAL_ASR_UNAVAILABLE'}
+        finally:
+            if conn:
+                conn.close()

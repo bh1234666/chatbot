@@ -197,7 +197,9 @@ if ((CONFIG.get('image_understanding') or {}).get('vision_follow_model_proxy') i
     model.balance_guard.bind_launch_proxy([model.config, image_preprocessor.config], DEPLOYMENT_ID)
 persona_experience = PersonaExperienceAdapter()
 speech_transcriber_config = (CONFIG.get("background_media_understanding") or {}).get("speech_transcription") or {}
-speech_transcriber = None  # no local ASR engine in the public build
+from .local_speech_transcriber import ExternalASR
+speech_transcriber = (ExternalASR(store, control, speech_transcriber_config)
+                      if speech_transcriber_config.get("enabled") is True else None)
 QQ_DEFAULTS = CONFIG.get("qq_defaults") if isinstance(CONFIG.get("qq_defaults"), dict) else None
 from .qq_reply_policy import bind_reply_defaults
 bind_reply_defaults(store, QQ_DEFAULTS)
