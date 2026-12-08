@@ -29,7 +29,7 @@
     "model": "",
     "api_key_env": "AFV2_MODEL_API_KEY",
     "timeout_seconds": 60,
-    "vision_provider_pool": "disabled",
+    "vision_provider_pool": "main",
     "vision_model": "",
     "vision_timeout_seconds": 30,
     "vision_max_bytes": 10485760,
@@ -70,7 +70,7 @@
   },
   "image_understanding": {
     "strategy": "none",
-    "vision_provider_pool": "disabled",
+    "vision_provider_pool": "main",
     "gpt_vision_state": "deferred",
     "vision_base_url": "",
     "vision_model": "",

@@ -1,4 +1,4 @@
-"""Real local document providers adapted to the existing Artifact capability ports."""
+"""Document providers adapted to the existing governed Artifact capability ports."""
 from __future__ import annotations
 
 import base64
@@ -13,7 +13,6 @@ import subprocess
 from src.application.artifacts.ports import LocalDerivationNotApplied, LocalDerivationNoText
 
 from backend.document_extraction import DocumentExtractionAdapter
-
 from src.domain.artifacts import ArtifactSignal, QualityDecision, QualityReport, TransformEffectResult
 from src.domain.capabilities import (
     CapabilityCost, CapabilityKind, CapabilityManifest, CapabilityPrecondition,
@@ -29,7 +28,13 @@ class LocalDocumentProviderUnavailable(RuntimeError):
 
 # Part of dream's inspection cache identity: older negative inspections must
 # not conceal newly supported source signatures.
-DOCUMENT_INSPECTION_REVISION = 'local-image-signatures-v3-provider-input-size'
+DOCUMENT_INSPECTION_REVISION = 'document-model-ocr-v4'
+
+
+def model_ocr_ready(model_ocr):
+    from backend.specialist_only_profile import forbidden_tool
+    return (not forbidden_tool('media.ocr') and model_ocr is not None
+        and bool(model_ocr.configured))
 
 
 def _manifest(name, kind, inputs, outputs, effects, *, permissions=("artifact.derive", "artifact.read")):
@@ -66,8 +71,9 @@ class DocumentContentInspector:
     manifest=_manifest('local.document-content-inspector',CapabilityKind.INSPECTOR,
         ('artifact.raw.v1',),('artifact.document-signals.v1',),('artifact_signals',),permissions=('artifact.read',))
 
-    def __init__(self,database_path,owner_scope):
+    def __init__(self,database_path,owner_scope,model_ocr=None):
         self.database_path,self.owner_scope=database_path,owner_scope
+        self.model_ocr=model_ocr
         self.documents=DocumentExtractionAdapter()
 
     def inspect(self,*,artifact,requested_signals,content,deadline):
@@ -98,6 +104,7 @@ class DocumentContentInspector:
             values = [(key, value) for key, value in values
                       if 'ocr' not in key and not (isinstance(value, str) and '.ocr.' in value)]
         if any(key=='document.ocr_required' and value is True for key,value in values):
+            values.append(('document.model_ocr_ready',model_ocr_ready(self.model_ocr)))
             try:
                 endpoint,_=local_ocr_endpoint(self.database_path,self.owner_scope)
                 values.extend([('document.local_ocr_ready',True),('document.ocr_endpoint_id',endpoint['endpoint_id']),
@@ -164,6 +171,54 @@ class LocalDocumentText:
         return TransformEffectResult(content=text.encode('utf-8'),output_contracts=('text/plain',),region_map_ref=None)
 
 
+class ModelDocumentText(LocalDocumentText):
+    """Explicitly injected model OCR; the manifest declares content disclosure."""
+
+    def __init__(self,database_path,owner_scope,kind,model_ocr):
+        super().__init__(database_path,owner_scope,kind)
+        self.model_ocr=model_ocr
+        self.manifest=replace(self.manifest,capability_id='model.'+kind+'-text',
+            plugin=replace(self.manifest.plugin,plugin_id='model.document-content',provider='model'),
+            preconditions=tuple(replace(condition,key='document.model_ocr_ready')
+                if condition.key=='document.local_ocr_ready' else condition
+                for condition in self.manifest.preconditions),
+            security=replace(self.manifest.security,side_effect_class=SideEffectClass.EXTERNAL_READ,
+                data_egress='CONTENT',sandbox_profile='model-document-content'),
+            cost=replace(self.manifest.cost,cpu_units=1,memory_mb=256),
+            runtime=replace(self.manifest.runtime,determinism='NONDETERMINISTIC',max_memory_mb=512))
+
+    def transform(self,*,step,inputs,contents,deadline):
+        if (step.capability_id!=self.manifest.capability_id or len(inputs)!=1 or len(contents)!=1
+                or inputs[0].owner_scope!=self.owner_scope or datetime.now(timezone.utc)>=deadline
+                or not model_ocr_ready(self.model_ocr)):
+            raise LocalDocumentProviderUnavailable('model document execution binding changed')
+        raw=contents[0]
+        images=[{'page':1,'content':raw}]
+        if self.kind=='pdf.ocr':
+            parsed=self.documents.extract(raw,'application/pdf')
+            count=int(parsed.quality['page_count'])
+            if not 1<=count<=512:
+                raise LocalDocumentProviderUnavailable('PDF page count is unavailable or outside OCR bounds')
+            images=(self.documents.render_pages(raw,[number])[0] for number in range(1,count+1))
+        parts=[]
+        for page in images:
+            remaining=(deadline-datetime.now(timezone.utc)).total_seconds()
+            if remaining<=0 or not model_ocr_ready(self.model_ocr):
+                raise LocalDocumentProviderUnavailable('model OCR deadline or availability changed')
+            result=self.model_ocr.transcribe(page['content'],
+                'image/png' if self.kind=='pdf.ocr' else inputs[0].media_claims[0],
+                timeout_seconds=remaining)
+            if not isinstance(result,dict) or type(result.get('text')) is not str:
+                raise LocalDocumentProviderUnavailable('model OCR returned no typed text')
+            if result['text'].strip():
+                parts.append(result['text'].strip())
+        text='\n\n'.join(parts)
+        if not text:
+            from src.application.artifacts.ports import ExternalReadDerivationNoText
+            raise ExternalReadDerivationNoText('NO_EXTRACTABLE_TEXT')
+        return TransformEffectResult(content=text.encode('utf-8'),output_contracts=('text/plain',),region_map_ref=None)
+
+
 class DocumentTextQuality:
     manifest=_manifest('local.document-text-quality',CapabilityKind.VERIFIER,
         ('text/plain',),('quality.report.v1',),('document_text_verified','quality_report'),permissions=('artifact.read',))
@@ -181,9 +236,11 @@ class DocumentTextQuality:
             limitations=() if accepted else ('no_current_extracted_text_or_unmeasured_quality',))
 
 
-def document_content_plugins(database_path,owner_scope):
+def document_content_plugins(database_path,owner_scope,model_ocr=None):
     from backend.specialist_only_profile import forbidden_tool
-    kinds = ('pdf.text', 'office.text') if forbidden_tool('media.ocr') else ('pdf.text','pdf.ocr','image.ocr','office.text')
-    return (DocumentContentInspector(database_path,owner_scope),
+    kinds = ('pdf.text', 'office.text')
+    return (DocumentContentInspector(database_path,owner_scope,model_ocr),
         *(LocalDocumentText(database_path,owner_scope,kind) for kind in kinds),
+        *(ModelDocumentText(database_path,owner_scope,kind,model_ocr)
+          for kind in ('pdf.ocr','image.ocr') if model_ocr is not None and not forbidden_tool('media.ocr')),
         DocumentTextQuality())

@@ -824,7 +824,7 @@ class SQLiteV5RuntimeRouter:
             arguments = {"deployment_id": self.deployment_id, "owner_scope": owner_scope}
             workflow = SQLiteArtifactWorkflowUnitOfWork(self.database_path, **arguments)
             registry = self.dependencies.get("capability_registry") or InMemoryCapabilityRegistry(
-                document_content_plugins(self.database_path, owner_scope))
+                document_content_plugins(self.database_path, owner_scope, self.dependencies.get('model_ocr')))
             unavailable = _UnavailablePort()
             execution = ArtifactExecutionService(
                 uow=workflow,
@@ -996,7 +996,7 @@ def build_v5_sqlite_bundle(database_path: Path, *, deployment_id: str,
                            patrol_claims: Any = None,
                            patrol_decisions: Any = None,
                            message_composer: Any = None,
-                           model: Any = None, dispatcher: Any = None,
+                           model: Any = None, model_ocr: Any = None, dispatcher: Any = None,
                            control: Any = None, output_validation: Any = None,
                            principal_resolver: Any = None,
                            helper_runner: Any = None) -> SQLiteV5Bundle:
@@ -1015,7 +1015,7 @@ def build_v5_sqlite_bundle(database_path: Path, *, deployment_id: str,
     runtime_handlers = RuntimeApiHandlers(
         tasks=runtime, goals=runtime, mailbox=runtime, continuation=runtime,
         graph=support, effects=support, human_input=support, progress=runtime)
-    registry = capability_registry or InMemoryCapabilityRegistry(document_content_plugins(database_path, owner_scope))
+    registry = capability_registry or InMemoryCapabilityRegistry(document_content_plugins(database_path, owner_scope, model_ocr))
     content = artifact_content or unavailable
     artifact_handlers = CapabilityArtifactApiHandlers(
         catalog=registry.catalog,

@@ -17,7 +17,6 @@ from .domain import DomainFault, Principal, Store, new_id, utc_now
 from .media_preparation_io import open_media_request
 from .document_extraction import DocumentExtractionAdapter, DocumentExtractionInputError
 from .local_compiler_provider import LocalCompilerProviderError, LocalMinGWCompilerProvider
-
 from .speech.registry import select_speech_module
 from .speech.contracts import SpeechError
 
@@ -27,9 +26,14 @@ class _ReceiptNoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+MODEL_OCR_PREFIX = "internal-main-model-ocr-"
+MODEL_OCR_KIND = "model.ocr"
+
+
 class ExternalCapabilityService:
-    def __init__(self, store: Store, control):
+    def __init__(self, store: Store, control, model_ocr=None):
         self.store, self.control = store, control
+        self.model_ocr = model_ocr
         self.documents = DocumentExtractionAdapter()
         with store.connect() as connection:
             connection.execute("""CREATE TABLE IF NOT EXISTS external_attempts(
@@ -113,7 +117,33 @@ class ExternalCapabilityService:
             return self._compile(principal, capability, arguments)
         raise DomainFault(404, "CAPABILITY_NOT_FOUND", "not_found", "External capability was not found")
 
+    def _model_ocr_route(self):
+        """Snapshot the effective model route; never publish a synthetic endpoint."""
+        from copy import copy
+        adapter = getattr(self, "model_ocr", None)
+        if adapter is None:
+            return None
+        adapter = copy(adapter)
+        if adapter.config.get("provider_pool") != "main":
+            return None
+        if not adapter.configured:
+            raise DomainFault(503, "MODEL_OCR_UNAVAILABLE", "dependency",
+                              "The main multimodal model is not configured", retryable=True)
+        route = dict(adapter.config)
+        digest = hashlib.sha256(json.dumps(route, sort_keys=True).encode()).hexdigest()
+        configuration = {"model": route["model"], "route_sha256": digest,
+                         "timeout_seconds": route["timeout_seconds"]}
+        return ({"endpoint_id": MODEL_OCR_PREFIX + digest, "kind": MODEL_OCR_KIND,
+                 "owner_scope": f"deployment/{self.store.deployment_id}", "version": 1,
+                 "status": "CONFIGURED", "launch_mode": "external",
+                 "address": route["base_url"], "configuration_json": json.dumps(configuration)},
+                configuration, adapter)
+
     def _endpoint(self, kinds: tuple[str, ...]):
+        if "ocr" in kinds:
+            route = self._model_ocr_route()
+            if route is not None:
+                return route[:2]
         with self.store.connect() as connection:
             row = connection.execute(
                 f"SELECT * FROM endpoints WHERE kind IN ({','.join('?' for _ in kinds)}) AND status='PUBLISHED' AND launch_mode!='disabled' ORDER BY updated_at DESC LIMIT 1",
@@ -143,11 +173,23 @@ class ExternalCapabilityService:
             if existing:
                 if existing["payload_hash"] != payload_hash:
                     connection.rollback(); raise DomainFault(409, "IDEMPOTENCY_CONFLICT", "conflict", "External request key has different payload")
+                if (capability == "media.ocr" and existing["endpoint_id"] != endpoint["endpoint_id"]
+                        and (existing["endpoint_id"].startswith(MODEL_OCR_PREFIX)
+                             or endpoint["endpoint_id"].startswith(MODEL_OCR_PREFIX))):
+                    raise DomainFault(409, "GENERIC_PROVIDER_REPLAY_CONFLICT", "conflict",
+                                      "Existing OCR effect uses another provider")
                 connection.rollback()
                 if existing["receipt_json"]:
                     return json.loads(existing["receipt_json"])
                 return {"status": existing["status"].lower(), "attempt_id": existing["attempt_id"],
                         "error": json.loads(existing["error_json"] or "{}")}
+            model_ocr = None
+            if capability == "media.ocr" and endpoint["kind"] == MODEL_OCR_KIND:
+                route = self._model_ocr_route()
+                if route is None or route[0] != endpoint:
+                    raise DomainFault(409, "GENERIC_PROVIDER_PIN_STALE", "concurrency",
+                                      "Selected main model changed before OCR dispatch")
+                model_ocr = route[2]
             attempt_id, now = new_id("external"), utc_now()
             from .native_resource_metering import (
                 current_bounded_dispatch, reserve_bounded_work, settle_bounded_work)
@@ -206,6 +248,28 @@ class ExternalCapabilityService:
                          "confirmed": True}
                 self._close(attempt_id, "FAILED", None, error)
                 return {"status": "failed", "attempt_id": attempt_id, "error": error}
+            self._close(attempt_id, "COMPLETED", receipt, None)
+            return receipt
+        if model_ocr is not None:
+            try:
+                source = payload["source"]
+                decoded = model_ocr.transcribe(base64.b64decode(source["content_base64"], validate=True),
+                                               source["media_type"], float(configuration["timeout_seconds"]))
+            except DomainFault as exc:
+                error = {"code": exc.code, "confirmed": False}
+                self._close(attempt_id, "UNKNOWN", None, error)
+                raise
+            except urllib.error.HTTPError as exc:
+                error = {"code": "MODEL_OCR_REJECTED", "http_status": exc.code, "confirmed": True}
+                self._close(attempt_id, "FAILED", None, error)
+                return {"status": "failed", "attempt_id": attempt_id, "error": error}
+            except (OSError, ValueError, TypeError, KeyError) as exc:
+                error = {"code": "MODEL_OCR_OUTCOME_UNKNOWN", "type": type(exc).__name__, "confirmed": False}
+                self._close(attempt_id, "UNKNOWN", None, error)
+                return {"status": "unknown", "attempt_id": attempt_id, "error": error}
+            receipt = {"status": "ok", "attempt_id": attempt_id, "endpoint_id": endpoint["endpoint_id"],
+                       "endpoint_version": endpoint["version"], "response": decoded,
+                       "provider": "main_model_ocr", "observed_at": utc_now()}
             self._close(attempt_id, "COMPLETED", receipt, None)
             return receipt
         tts_provider = select_speech_module(endpoint, configuration) if capability == 'speech.tts' else None
@@ -514,6 +578,11 @@ class ExternalCapabilityService:
         base = {"source": {"sha256": row["blob_hash"], "media_type": row["media_type"],
                            "content_base64": base64.b64encode(content).decode("ascii")},
                 "tier": tier, "language": arguments.get("language"), "layout": arguments.get("layout", True)}
+        main_model = endpoint["kind"] == MODEL_OCR_KIND
+        if main_model:
+            if not (principal.is_operator or "media.ocr" in principal.capabilities):
+                raise DomainFault(403, "FORBIDDEN", "authorization", "OCR permission required")
+            base["source"]["artifact_ref"] = arguments["source_artifact"]
         key = str(arguments.get("idempotency_key") or hashlib.sha256(json.dumps(base, sort_keys=True).encode()).hexdigest())
         upgraded = False
         if _reconciled:
@@ -524,6 +593,10 @@ class ExternalCapabilityService:
         else:
             receipt = self._request(principal, "media.ocr", endpoint, configuration, base, key + ":" + tier)
         if receipt["status"] == "ok":
+            if main_model and float(arguments.get("minimum_quality", 0)) > 0:
+                return {"status": "failed", "content": {"reason": "ocr_quality_not_measured",
+                                                       "upgrade_allowed": False}, "receipts": [receipt],
+                        "usage": receipt["response"].get("usage") or {}}
             quality = float(receipt["response"].get("quality", 1))
             minimum = float(arguments.get("minimum_quality", 0))
             if quality < minimum and tier != "accurate":
@@ -547,7 +620,7 @@ class ExternalCapabilityService:
                     "receipts": [receipt], "usage": receipt["response"].get("usage") or {}}
         artifact = self._receipt_output_artifact(principal,text.encode('utf-8'),'ocr.txt','text/plain',
             parent_ref=arguments['source_artifact'],transform='ocr',endpoint_id=endpoint['endpoint_id'],
-            receipt=receipt if _reconciled else None)
+            receipt=receipt if _reconciled or main_model else None)
         return {"status": "ok", "content": {"text_artifact": artifact["artifact_ref"],
                                                 "quality": receipt["response"].get("quality"),
                                                 "tier": base["tier"], "upgraded": upgraded},

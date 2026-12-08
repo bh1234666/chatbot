@@ -27,6 +27,14 @@ class LocalDerivationNoText(LocalDerivationNotApplied):
     """A completed local OCR observation found no text, without a derived output."""
 
 
+class ExternalReadDerivationNoText(RuntimeError):
+    """A completed external read returned typed empty text, before derived writes.
+
+    Content disclosure did occur. This proves only that no derived Artifact
+    was produced; it does not claim that no external request was applied.
+    """
+
+
 class ArtifactContentPort(Protocol):
     """Artifact owner boundary; derived writes are idempotently owned by persisted intent."""
     def read_immutable(self, artifact: ArtifactRef, *, byte_limit: int,

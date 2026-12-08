@@ -100,11 +100,6 @@ def validate_pool(pool):
         if (min(reserve, model['max_output_tokens']) + model.get('context_safety_tokens', 4096)
                 >= model['context_window_tokens']):
             raise ValueError('Model context capacity must exceed output reserve and safety allowance')
-        vision = profile.get('vision')
-        if not isinstance(vision, dict) or any(not isinstance(vision.get(key), str)
-                                              or not vision[key].strip()
-                                              for key in ('provider_pool', 'model')):
-            raise ValueError('Pool profile requires an explicit vision model and provider pool')
     return pool
 
 
@@ -136,8 +131,11 @@ def project_config(config, pool):
                        sort_keys=True, separators=(',', ':')).encode('utf8')
     model['pool_identity'] = {'route_sha256': hashlib.sha256(route).hexdigest()}
     image = result.setdefault('image_understanding', {})
-    image.update(vision_model=profile['vision']['model'],
-                 vision_provider_pool=profile['vision']['provider_pool'],
+    # Image perception and OCR use the selected main model and its route.
+    # Ignore historical per-profile vision overrides during projection.
+    image.update(vision_model=model['model'],
+                 vision_provider_pool='main',
+                 vision_api_key_env=model.get('api_key_env', 'AFV2_MODEL_API_KEY'),
                  vision_follow_model_proxy=True)
     if model.get('base_url'):
         image['vision_base_url'] = model['base_url']

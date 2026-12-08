@@ -9,6 +9,7 @@ import hashlib
 from src.application.artifacts.ports import (
     ArtifactContentPort, ArtifactWorkflowUnitOfWorkPort, PolicyAuthorizationPort,
     ResourceLeasePort, LocalDerivationNotApplied, LocalDerivationNoText,
+    ExternalReadDerivationNoText,
 )
 from src.application.capabilities.ports import CapabilityCatalogPort, CapabilityPluginRegistryPort
 from src.domain.artifacts import (
@@ -441,13 +442,18 @@ class ArtifactExecutionService:
                     manifest=manifest, derived=derived, inputs=inputs,
                     started=started, now=now, projected_cost=projected_cost,
                     region_map_ref=effect.region_map_ref)
-            except LocalDerivationNotApplied as exc:
-                if (transform_pending
+            except (LocalDerivationNotApplied, ExternalReadDerivationNoText) as exc:
+                local_outcome = (isinstance(exc, LocalDerivationNotApplied)
                         and manifest.security.side_effect_class is SideEffectClass.LOCAL_DERIVATION
-                        and manifest.security.data_egress == "NONE"):
+                        and manifest.security.data_egress == "NONE")
+                completed_external_empty = (isinstance(exc, ExternalReadDerivationNoText)
+                        and manifest.security.side_effect_class is SideEffectClass.EXTERNAL_READ
+                        and manifest.security.data_egress == "CONTENT")
+                if transform_pending and (local_outcome or completed_external_empty):
                     return self._commit_local_not_applied(
                         execution=execution, ready=ready, intent=intent,
-                        inputs=inputs, started=started, reason=str(exc), no_text=isinstance(exc, LocalDerivationNoText))
+                        inputs=inputs, started=started, reason=str(exc),
+                        no_text=isinstance(exc, (LocalDerivationNoText, ExternalReadDerivationNoText)))
                 self._record_unknown(intent=intent, manifest=manifest, inputs=inputs,
                                      ready=ready, started=started, error_code=type(exc).__name__)
                 raise ArtifactWorkflowError("post-intent outcome UNKNOWN; reconciliation required") from exc

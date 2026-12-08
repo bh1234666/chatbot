@@ -10,13 +10,20 @@ import hashlib
 import json
 
 from .domain import DomainFault
-from .external import ExternalCapabilityService
+from .external import ExternalCapabilityService, MODEL_OCR_KIND, MODEL_OCR_PREFIX
 from . import runtime_ownership
 
 
 KINDS = {"media.ocr": ("ocr",), "speech.tts": ("tts",),
          "compile.c": ("compiler",), "compile.cpp": ("compiler",)}
 _ALIAS_PROVIDER = ContextVar("original_external_alias_provider", default=None)
+
+
+def admitted_provider_kind(capability, kind, status, endpoint_id):
+    if kind == MODEL_OCR_KIND:
+        return (capability == "media.ocr" and status == "CONFIGURED"
+                and isinstance(endpoint_id, str) and endpoint_id.startswith(MODEL_OCR_PREFIX))
+    return kind in KINDS.get(capability, ()) and status == "PUBLISHED"
 
 
 @contextmanager
@@ -52,8 +59,12 @@ class NativeExternalProviderOwner:
         if not kinds:
             raise DomainFault(422, "GENERIC_PROVIDER_NOT_APPLICABLE", "validation",
                               "This capability has no external endpoint provider")
-        with closing(self.store.connect()) as connection:
-            row = connection.execute(
+        route = (self.external._model_ocr_route()
+                 if capability == "media.ocr" and endpoint_id is None else None)
+        row = route[0] if route else None
+        if row is None:
+            with closing(self.store.connect()) as connection:
+                row = connection.execute(
                 "SELECT * FROM endpoints WHERE kind IN (" + ",".join("?" for _ in kinds) +
                 ") AND status='PUBLISHED' AND launch_mode!='disabled' "
                 "AND owner_scope IN (?,?) AND (? IS NULL OR endpoint_id=?) "
@@ -76,13 +87,17 @@ class NativeExternalProviderOwner:
                 pin.get("principal_scope") != principal.owner_scope):
             raise DomainFault(409, "GENERIC_PROVIDER_PIN_STALE", "concurrency",
                               "Provider pin identity differs")
-        row = connection.execute("SELECT * FROM endpoints WHERE endpoint_id=?",
-                                 (pin.get("endpoint_id"),)).fetchone()
+        if pin.get("kind") == MODEL_OCR_KIND and capability == "media.ocr":
+            route = self.external._model_ocr_route()
+            row = route[0] if route else None
+        else:
+            row = connection.execute("SELECT * FROM endpoints WHERE endpoint_id=?",
+                                     (pin.get("endpoint_id"),)).fetchone()
         expected = {k: v for k, v in material.items()
                     if k not in {"capability", "principal_id", "principal_scope"}}
         if (row is None or _material(self.store, row) != expected or
-                row["status"] != "PUBLISHED" or row["launch_mode"] == "disabled" or
-                row["kind"] not in KINDS.get(capability, ()) or
+                not admitted_provider_kind(capability, row["kind"], row["status"], row["endpoint_id"]) or
+                row["launch_mode"] == "disabled" or
                 row["owner_scope"] not in {principal.owner_scope,
                                            "deployment/" + self.store.deployment_id}):
             raise DomainFault(409, "GENERIC_PROVIDER_PIN_STALE", "concurrency",
@@ -125,7 +140,8 @@ class NativeExternalProviderOwner:
 
 class _PinnedExternalCall(ExternalCapabilityService):
     def _endpoint(self, kinds):
-        if self._provider_pin["kind"] not in kinds:
+        kind = self._provider_pin["kind"]
+        if kind not in kinds and not (kind == MODEL_OCR_KIND and "ocr" in kinds):
             raise DomainFault(409, "GENERIC_PROVIDER_PIN_STALE", "concurrency",
                               "Producer requested another provider kind")
         with closing(self.store.connect()) as connection:

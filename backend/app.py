@@ -49,7 +49,6 @@ from .corpus_registry import CorpusRegistry
 from .image_preprocessing import ImagePreprocessingAdapter
 from .persona_experience import PersonaExperienceAdapter
 from .rotating_behavior_advisor import RotatingBehaviorAdvisor
-
 from .surfaces import StandardSurfaces
 from src.application.shared.composition import (ApplicationServices,
     V5ApplicationServices, build_application_runtime, composition_readiness)
@@ -237,12 +236,14 @@ if published_model:
     # A deployment entry generated from the launch-time environment is the
     # authoritative main-dialogue provider.  A stale persisted Endpoint may
     # fill an absent deployment model, but cannot silently disable it.
-    if not model.configured:
+    use_published_main = not model.configured
+    if use_published_main:
         model.reconfigure(published_model)
     published_configuration = (published_model.get("data") or {}).get("configuration") or {}
-    if any(key in published_configuration for key in (
-            "strategy", "vision_provider_pool", "vision_base_url", "vision_model")):
-        image_preprocessor.reconfigure(published_model)
+    if use_published_main or (image_preprocessor.config["provider_pool"] != "main"
+            and any(key in published_configuration for key in (
+                "strategy", "vision_provider_pool", "vision_base_url", "vision_model"))):
+        image_preprocessor.reconfigure(published_model, model.config)
 
 def trusted_origin_domain_resolver(*, principal: Principal, operation_id: str,
                                    execution_id: str, tool_id: str) -> str:
@@ -277,6 +278,10 @@ dispatcher.generic_invocations.initialize()
 def image_ocr_transport(*, principal: Principal, source_ref: str, content: bytes,
                         media_type: str, timeout_seconds: float) -> dict[str, Any]:
     """Adapt the existing OCR capability without merging its facts with vision."""
+    if image_preprocessor.config.get("provider_pool") == "main":
+        if not (principal.is_operator or "media.ocr" in principal.capabilities):
+            raise DomainFault(403, "FORBIDDEN", "authorization", "OCR permission required")
+        return image_preprocessor.transcribe(content, media_type, timeout_seconds)
     result = dispatcher.external.execute(principal, "media.ocr", {
         "source_artifact": source_ref, "tier": "balanced", "layout": True,
         "idempotency_key": "image-understanding:" + hashlib.sha256(content).hexdigest(),
@@ -481,6 +486,7 @@ v5_artifact_content = SQLiteArtifactContent(
     store.db_path, control.blob_root, v5_service_principal, control)
 v5_sqlite_router = build_v5_sqlite_router(
     store.db_path, deployment_id=DEPLOYMENT_ID,
+    model_ocr=image_preprocessor if image_preprocessor.config.get("provider_pool") == "main" else None,
     artifact_content=v5_artifact_content,
     artifact_policy=SQLiteArtifactPolicy(store.db_path),
     artifact_resources=ControlResourceLease(control, v5_service_principal),
@@ -4203,7 +4209,7 @@ async def endpoint_publish(request: Request, endpoint_id: str,
     view = control.mutate_endpoint(principal, endpoint_id, body, "publish")
     if view["data"].get("kind") == "model":
         model.reconfigure(view)
-        image_preprocessor.reconfigure(view)
+        image_preprocessor.reconfigure(view, model.config)
         request_model_probe("model_endpoint_published")
     if strict:
         return closed_success(request, closed_resource(

@@ -395,9 +395,11 @@ class DreamArtifactContentBridge:
         bundle = self.router.for_scope(scope)
         handlers, uow = bundle.artifact_handlers, bundle.artifact_workflow
         artifact = handlers._artifact_resolver(item['artifact_id'], item['version'], item['content_hash'], scope)
-        from src.adapters.capabilities.document_content import local_ocr_endpoint, LocalDocumentProviderUnavailable, DOCUMENT_INSPECTION_REVISION
+        from src.adapters.capabilities.document_content import local_ocr_endpoint, LocalDocumentProviderUnavailable, DOCUMENT_INSPECTION_REVISION, model_ocr_ready
         from backend.document_extraction import DocumentExtractionAdapter
         providers = {'parser': DocumentExtractionAdapter().readiness(), 'inspection_revision': DOCUMENT_INSPECTION_REVISION}
+        model_enabled = model_ocr_ready(self.router.dependencies.get('model_ocr'))
+        providers['model_ocr'] = model_enabled
         try:
             endpoint, _ = local_ocr_endpoint(self.store.db_path, scope)
             providers['ocr'] = (endpoint['endpoint_id'], endpoint['version'], endpoint['configuration_json'])
@@ -481,7 +483,8 @@ class DreamArtifactContentBridge:
                 permissions = tuple(sorted({'artifact.derive', 'artifact.read'} |
                     ({'media.ocr'} if 'media.ocr' in actor.capabilities or 'system.operator' in actor.capabilities else set())))
                 goal = GoalSpec(goal_id='dream-document-' + identity, desired_effects=('document_text',), quality_floor=(),
-                    constraints=(('allowed_permissions', permissions), ('locality', 'LOCAL_ONLY'),
+                    constraints=(('allowed_data_egress', ('CONTENT','NONE') if model_enabled else ('NONE',)),
+                        ('allowed_permissions', permissions), ('locality', 'ANY' if model_enabled else 'LOCAL_ONLY'),
                         ('maintenance_origin', (work['maintenance_id'], work['activation_epoch'], actor.principal_id))))
                 proposal = handlers._planner.propose(artifact=artifact, goal=goal, inspection=inspection,
                     catalog=handlers._catalog.snapshot(owner_scope=scope), proposal_id=proposal_id,

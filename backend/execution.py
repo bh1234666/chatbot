@@ -239,7 +239,7 @@ class ToolDispatcher:
         self.control = control
         self.continuation = ContinuationService(store)
         self.helpers = HelperApplicationPort(store)
-        self.external = ExternalCapabilityService(store, control)
+        self.external = ExternalCapabilityService(store, control, model_ocr=image_preprocessor)
         self.trusted_origin_domain_resolver = trusted_origin_domain_resolver
         self.trusted_origin_indexer = None
         self.environment = environment

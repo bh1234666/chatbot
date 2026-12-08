@@ -1,6 +1,6 @@
 """Authenticate external receipts against original task admission and effect rows."""
 import json
-from .generic_provider_owner import KINDS, _hash
+from .generic_provider_owner import KINDS, _hash, admitted_provider_kind
 
 
 def external_fact_verified(connection, handle_id, owner_scope, fact, *, admitted_activation_epoch=None,
@@ -52,8 +52,8 @@ def external_fact_verified(connection, handle_id, owner_scope, fact, *, admitted
                     or pin.get('principal_id') != admission['actor_id']
                     or pin.get('endpoint_id') != attempt['endpoint_id']
                     or (not failed and pin.get('version') != receipt.get('endpoint_version'))
-                    or pin.get('kind') not in KINDS[capability]
-                    or pin.get('status') != 'PUBLISHED' or pin.get('launch_mode') == 'disabled'
+                    or not admitted_provider_kind(capability, pin.get('kind'), pin.get('status'), pin.get('endpoint_id'))
+                    or pin.get('launch_mode') == 'disabled'
                     or pin.get('fingerprint') != _hash({k:v for k,v in pin.items() if k != 'fingerprint'})):
                 continue
             task = connection.execute('SELECT deployment_id FROM agent_tasks WHERE task_id=? AND owner_scope=?',

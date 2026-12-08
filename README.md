@@ -28,7 +28,7 @@ python legacy_checkout.py
 
 核心只需 requirements-core.txt。文档和科学计算工具按需安装 requirements.txt。模型密钥、QQ、OCR、语音引擎及权重均非启动条件。默认配置可打开本地界面；生成聊天回复需要配置可用模型。
 
-**模型 API OCR**：保留原生图片理解与文字提取路径，按模型服务配置视觉能力。无需安装本地 OCR 引擎。
+**模型 API OCR**：图片理解、文字提取和 Dream 文档 OCR 默认共用当前主模型的地址、模型名和密钥，无需再配置第二个视觉模型或安装本地 OCR 引擎。主模型须支持图片输入；未配置或关闭模型时不发请求。OCR 仍通过原有权限、资源预算和来源凭证检查。
 
 **第三方 TTS、OCR**：自行运行外部服务，在端点管理中创建对应 kind（tts 或 ocr）、launch_mode=external，address 指向服务的 HTTP POST 地址；验证并发布后启用。端点适配请求和 JSON 响应见 backend/external.py。停用端点即可关闭。公开版不附带开源插件实现、依赖安装包或模型权重。
 
