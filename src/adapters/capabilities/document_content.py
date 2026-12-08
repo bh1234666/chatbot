@@ -210,8 +210,12 @@ class ModelDocumentText(LocalDocumentText):
                 timeout_seconds=remaining)
             if not isinstance(result,dict) or type(result.get('text')) is not str:
                 raise LocalDocumentProviderUnavailable('model OCR returned no typed text')
-            if result['text'].strip():
-                parts.append(result['text'].strip())
+            transcript=result['text'].strip()
+            description=(result.get('image_description') or '').strip()
+            if description:
+                parts.append((('可见文字：\n'+transcript+'\n\n') if transcript else '')+'画面描述：\n'+description)
+            elif transcript:
+                parts.append(transcript)
         text='\n\n'.join(parts)
         if not text:
             from src.application.artifacts.ports import ExternalReadDerivationNoText

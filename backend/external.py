@@ -614,14 +614,16 @@ class ExternalCapabilityService:
         # Empty text means the image was inspected successfully but contains
         # no confidently readable glyphs.  It must not be treated as a broken
         # local OCR service (which previously caused repeated recovery).
+        description = receipt["response"].get("image_description")
+        extra = {"image_description": description} if isinstance(description,str) and description.strip() else {}
         if not text.strip():
-            return {"status": "ok", "content": {"text": "", "reason": "no_text_detected",
+            return {"status": "ok", "content": {**extra, "text": "", "reason": "no_text_detected",
                                                    "quality": receipt["response"].get("quality", 0)},
                     "receipts": [receipt], "usage": receipt["response"].get("usage") or {}}
         artifact = self._receipt_output_artifact(principal,text.encode('utf-8'),'ocr.txt','text/plain',
             parent_ref=arguments['source_artifact'],transform='ocr',endpoint_id=endpoint['endpoint_id'],
             receipt=receipt if _reconciled or main_model else None)
-        return {"status": "ok", "content": {"text_artifact": artifact["artifact_ref"],
+        return {"status": "ok", "content": {**extra, "text_artifact": artifact["artifact_ref"],
                                                 "quality": receipt["response"].get("quality"),
                                                 "tier": base["tier"], "upgraded": upgraded},
                 "receipts": [receipt], "usage": receipt["response"].get("usage") or {}}
