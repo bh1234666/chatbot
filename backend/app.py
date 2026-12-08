@@ -300,7 +300,7 @@ environment = LiveEnvironmentComposition(
     installer_python=str(Path(CONFIG.get("installer_python") or os.environ.get("AFV2_INSTALLER_PYTHON") or sys.executable)),
     wheelhouse=CONFIG.get("python_wheelhouse"), trusted_index_url=CONFIG.get("python_trusted_index_url"))
 dispatcher.environment = environment
-standard = StandardServices(store, artifact_recovery_control=control)
+standard = StandardServices(store, artifact_recovery_control=control, defer_worker=True)
 personas = PersonaApplicationPort(store, DEPLOYMENT_ID, PERSONA_PATH)
 corpus_configuration = CONFIG.get("persona_corpora") if isinstance(CONFIG.get("persona_corpora"), dict) else {}
 corpora = CorpusRegistry(store, corpus_configuration.get("allowed_roots") or None)
@@ -638,6 +638,7 @@ PERSONA_SOCIAL_WRITER_RECOVERY = persona_social_writer.recover()
 surfaces.bind_runtime(runtime, recover=False)
 v5_sqlite_router.bind_native_interaction(surfaces)
 standard.bind_runtime(runtime)
+standard.start_worker()
 from .model_balance import settle_recorded_failures
 BALANCE_RECOVERY_OBSERVATION = settle_recorded_failures(runtime)
 from .startup_recovery import StartupRecoveryGate

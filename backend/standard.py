@@ -16,7 +16,7 @@ from .dream_storage import DreamStorageMaintenanceBridge, STORAGE_CATEGORIES
 
 
 class StandardServices:
-    def __init__(self, store: Store, memory_retrieval=None, *, artifact_recovery_control=None):
+    def __init__(self, store: Store, memory_retrieval=None, *, artifact_recovery_control=None, defer_worker=False):
         self.store = store
         self.memory_retrieval = memory_retrieval
         self.runtime = None
@@ -144,6 +144,10 @@ class StandardServices:
             self._recover_interrupted_dream_work(connection)
             connection.commit()
         self._dream_worker = threading.Thread(target=self._dream_loop, name="dream-maintenance", daemon=True)
+        if not defer_worker:
+            self.start_worker()
+
+    def start_worker(self):
         self._dream_worker.start()
 
     def _register_default_dream_catalog(self, connection) -> None:
@@ -262,7 +266,7 @@ class StandardServices:
             checkpoint_error = exc
         finally:
             self._dream_wake.set()
-            if self._dream_worker is not threading.current_thread():
+            if self._dream_worker.ident is not None and self._dream_worker is not threading.current_thread():
                 self._dream_worker.join(timeout=max(0.0, float(timeout)))
         if self._dream_worker.is_alive():
             raise DomainFault(503, "DREAM_DRAIN_TIMEOUT", "lifecycle", "Dream worker did not drain",
