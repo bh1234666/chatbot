@@ -773,9 +773,9 @@ def _cache_order(data):
         data['claims'] = [ordered(claim, ('claim_id', 'check_kind', 'support_sources',
             'discourse_only', 'available_artifacts', 'selected_artifact_refs', 'span'))
             if isinstance(claim, dict) else claim for claim in claims]
-    return ordered(data, ('schema', 'content_plan', 'self_qq', 'original_request_context',
+    return ordered(data, ('schema', 'self_qq', 'original_request_context',
         'native_conversation_scene', 'communication_context', 'delivery_context', 'evidence_catalog',
-        'focus_record_id', 'claims', 'review_context', 'protocol_repair'))
+        'focus_record_id', 'content_plan', 'claims', 'review_context', 'protocol_repair'))
 
 
 def _source_reference_ids(value):
