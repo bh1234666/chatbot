@@ -1512,11 +1512,15 @@ class ToolDispatcher:
             require_voice_tools(self.store, principal, handle_id)
         if tool_id is None:
             exact_tools = [schema["function"]["name"] for schema in self.schemas(principal, workspace_scope)]
+            hint = wire_tool_id.replace("__", ".")
+            hint = hint if hint != wire_tool_id and hint in exact_tools else None
             raise DomainFault(422, "TOOL_NOT_REGISTERED", "validation",
-                              "Tool name does not match an exact published canonical or provider wire name",
+                              "Tool name does not match an exact published canonical or provider wire name"
+                              + (f"; use the published spelling {hint!r} for a new call." if hint else ""),
                               retryable=False, details={"wire_tool_id": wire_tool_id,
                                                        "canonical_tool_id": None,
                                                        "available_tool_ids": exact_tools,
+                                                       **({"canonical_hint": hint} if hint else {}),
                                                        "arguments_changed_cannot_repair": True,
                                                        "repair_action": "select_exact_tool_name_from_schema"})
         with self.store._write_lock, self.store.connect() as connection:
