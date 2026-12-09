@@ -32,6 +32,8 @@ def project(messages):
     previous = payload.get('previous_warm_context')
     if isinstance(previous, dict) and 'source_turn_keys' in previous:
         previous['source_turn_keys'] = keys(previous['source_turn_keys'])
+        for q in previous.get('open_self_quotes', []):
+            q['turn_key']=aliases.get(q['turn_key'],q['turn_key'])
     for turn in payload.get('new_turns') or []:
         if not isinstance(turn, dict):
             continue
@@ -58,6 +60,10 @@ def restore(response, aliases):
     # Unknown handles remain unknown and fail the existing canonical validator.
     warm['source_turn_keys'] = [aliases.get(key, key) if isinstance(key, str) else key
                                 for key in warm['source_turn_keys']]
+    if isinstance(warm.get('open_self_quotes'),list):
+        for q in warm['open_self_quotes']:
+            if isinstance(q,dict) and isinstance(q.get('turn_key'),str):
+                q['turn_key']=aliases.get(q['turn_key'],q['turn_key'])
     result = dict(response)
     result['content'] = json.dumps(payload, ensure_ascii=False, separators=(',', ':'))
     return result

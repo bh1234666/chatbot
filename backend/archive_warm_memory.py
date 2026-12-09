@@ -259,7 +259,7 @@ def read_warm_context(tx, *, owner_scope, persona_id, group_id, archive_id, now=
             or any(outside(target) for target in source.get('reply_sources', [])))
     if any(outside(source) for source in sources.values()):
         return {**out, 'status': 'outside_consumed_input_boundary', 'original_snapshot_retained': True}
-    return {**out, "description": content['description'], "overview": content['description'],
+    return {**out, **({"open_self_quotes":content["open_self_quotes"]} if content.get("open_self_quotes") else {}), "description": content['description'], "overview": content['description'],
             "status": "as_of_snapshot" if content['description'] else "empty",
             "valid_for_action": bool(content['description'])}
 
@@ -467,6 +467,10 @@ def _catalog(sources):
             'quoted_message_id': source['quote_source']['message_key']} if source.get('quote_source') else {})
         | ({'evidence_role': source['evidence_role'], 'reply_author_qq': source['reply_author_qq']}
            if source.get('evidence_role') == 'confirmed_self_delivery' else {})
+        | ({'parts': {'incoming': {'speaker_qq': source['sender_qq']},
+                       'offline_reply': {'speaker_qq': source['bot_identity'],
+                                         'status': 'visible_offline_transcript_not_delivery'}}}
+           if source.get('offline_output_sha256') else {})
         for key, source in sources.items()}
 
 
@@ -556,7 +560,7 @@ def flush_archive_summary(surfaces, archive_id):
         old_sources = json.loads(old_warm['sources_json']) if old_warm else {}
         old_coverage = json.loads(old_warm['coverage_json']) if old_warm else {}
         prior_view = read_warm_context(tx, **{k: scope[k] for k in ('owner_scope','persona_id','group_id','archive_id')}) if scope else None
-        previous = ({'description': prior_view['description'], 'source_turn_keys': prior_view['source_turn_keys']}
+        previous = ({'description': prior_view['description'], 'source_turn_keys': prior_view['source_turn_keys'], **({'open_self_quotes':old_content['open_self_quotes']} if old_content.get('open_self_quotes') else {})}
                     if prior_view and prior_view['valid_for_action'] else None)
         sources = dict(old_sources) if previous else {}
         source_states = []
@@ -601,7 +605,31 @@ def flush_archive_summary(surfaces, archive_id):
         return {'state': 'invalid_response', 'pending': True, 'retry_after_seconds': 30}
     decoded = json.loads(response['content'])
     warm_requested = scope is not None and 'warm_context' in decoded
-    warm = parse_warm_context(decoded['warm_context'], previous, sources) if warm_requested else old_content
+    candidate = decoded.get('warm_context')
+    quotes = candidate.get('open_self_quotes') if isinstance(candidate, dict) else None
+    if isinstance(candidate, dict) and 'open_self_quotes' in candidate:
+        candidate = {k:v for k,v in candidate.items() if k!='open_self_quotes'}
+    warm = parse_warm_context(candidate, previous, sources) if warm_requested else old_content
+    if isinstance(warm,dict) and isinstance(candidate,dict):
+        retained = []
+        if quotes is not None:
+            if not isinstance(quotes,list) or len(quotes)>16:
+                return {'state':'invalid_warm_context','pending':True,'retry_after_seconds':30}
+            for q in quotes:
+                if not isinstance(q,dict) or set(q)!={'turn_key','quote'}:
+                    return {'state':'invalid_warm_context','pending':True,'retry_after_seconds':30}
+                key,span=q['turn_key'],q['quote']
+                if not isinstance(key,str) or key not in sources or not isinstance(span,str) or not 1<=len(span.strip())<=500:
+                    return {'state':'invalid_warm_context','pending':True,'retry_after_seconds':30}
+                old = next((v for v in (previous or {}).get('open_self_quotes',[]) if v['turn_key']==key and v['quote']==span),None)
+                if not old and not any(t['turn_key']==key and t.get('self_output_status') in ('visible_offline_transcript','confirmed_delivery')
+                                       and span in (t.get('virtual_person_reply') or '') for t in turns):
+                    return {'state':'invalid_warm_context','pending':True,'retry_after_seconds':30}
+                retained.append({'turn_key':key,'quote':span,'sent_at':sources[key]['sent_at']})
+            if retained:
+                keys=list(dict.fromkeys(warm['source_turn_keys']+[q['turn_key'] for q in retained]))
+                if len(keys)>64:return {'state':'invalid_warm_context','pending':True,'retry_after_seconds':30}
+                warm={**warm,'source_turn_keys':keys,'open_self_quotes':retained}
     if warm is None:
         return {'state': 'invalid_warm_context', 'pending': True, 'retry_after_seconds': 30}
     new_sources = {key: sources[key] for key in warm['source_turn_keys']} if warm_requested else old_sources

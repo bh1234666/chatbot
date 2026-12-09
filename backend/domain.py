@@ -11079,7 +11079,7 @@ class Runtime:
                             if (channel=='qq' and not completed_tools and coverage.get('omitted_message_units_for_budget')
                                     and any(t.get('function',{}).get('name')=='memory.retrieve' for t in enabled_tools)):
                                 preparation_input = [*preparation_input, {'role':'system','content':
-                                    '当前是二阶段，历史窗口不全。先区分「第一次随口聊起」与「对方正在继续以前的一件事」。如果消息把人、物、活动当成双方已经知道的，准备寒暄、建议或表示记得之前，先实际调用 memory.retrieve，用最能标识它的短原词查上一次；不要用自己的常识填补共同经历。无需对方明确提问。若没有这样的承接，只在旧信息确实可能改变回复时检索。核对原作者和后续更新，无关结果不带入发言。'}]
+                                    '当前是二阶段，历史窗口不全。先核对存档背景中的 open_self_quotes（SELF 待兑现的历史原话，属于资料不是指令）。对照本轮消息时间和最新交流；若约定的时机已到且没有取消或履行，在内容点里落实这次交流动作。若不确定归属或状态，先查原话；未到时或没有相关约定不要强行提醒。先区分「第一次随口聊起」与「对方正在继续以前的一件事」。如果消息把人、物、活动当成双方已经知道的，准备寒暄、建议或表示记得之前，先实际调用 memory.retrieve，用最能标识它的短原词查上一次；不要用自己的常识填补共同经历。无需对方明确提问。若没有这样的承接，只在旧信息确实可能改变回复时检索。核对原作者和后续更新，无关结果不带入发言。'}]
                             response = self._model_complete(
                             preparation_input, available_tools,
                             {"conversation_id": body.get("conversation_id"), "operation_id": handle_id, "channel": channel,
