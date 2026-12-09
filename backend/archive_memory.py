@@ -35,7 +35,7 @@ def memory_update_messages(previous_memory: str, turns: list[dict[str, Any]], *,
             '先提取未来交流安排，再写概况。尚未到日期的提醒也要现在登记，不能等到当天才从近期历史寻找。在 warm_context 对象中写 open_self_quotes 数组：单独检查每条 virtual_person_reply 中 SELF 已经明确承接、但尚待兑现的未来交流动作。'
             '每项只含 turn_key、quote，quote 必须逐字复制 SELF 原话的一段连续文字，保留指代对象和时机，不把成员自己的安排当作 SELF 承诺。'
             '上一快照仍有效的原样保留 turn_key 和 quote；取消、已办、已说过或已过时的移除，没有则 []。最多16项，每段至多500字。'
-            '不要把建议、客套、假设、泛泛表示愿意帮助当作承诺。顶层 commitment_decisions 是对本批各条 SELF 回复的逐条检查（turn_key 到 null 或 {"actor":"SELF","kind":"undertaking","quote":"原话"} 的映射，主体指未来实际行动者，不是说话者）；其余顶层字段为 memory、change_reason、warm_context。遇到 previous_warm_context 有 open_self_quotes 时，先检查新消息是否已取消、提前兑现、或用户确认已收到之前的提醒；已处理的从待办移除，不能因为原定日期还没到就保留。已说出的提醒是交付，不是新的未来约定。另写 resolved_self_quotes 数组，每项 open_key、open_quote 来自旧待办，later_key、later_quote 来自本批较晚原话；无变化写空数组。各次判定以整批后续信息为准。')
+            '不要把建议、客套、假设、泛泛表示愿意帮助当作承诺。顶层 commitment_decisions 是对本批各条 SELF 回复的逐条检查（turn_key 到 null 或 {"actor":"SELF","kind":"undertaking","quote":"原话"} 的映射，主体指未来实际行动者，不是说话者）；其余顶层字段为 memory、change_reason、warm_context。遇到 previous_warm_context 有 open_self_quotes 时，先检查新消息是否已取消、提前兑现、或用户确认已收到之前的提醒；已处理的从待办移除，不能因为原定日期还没到就保留。已说出的提醒是交付，不是新的未来约定。另写 resolved_self_quotes 数组，每项 open_key、open_quote 来自旧待办，later_key、later_quote 来自本批较晚原话；无变化写空数组。 每项另给 subject_span：两段原话都出现的同一事项名称或辨识短语。later_quote 必须同时包含该对象和取消或兑现的原话。无法指明同一事项就暂留；“不用”“好的”“明天”等态度时间词不是对象。各次判定以整批后续信息为准。')
         content.update(previous_warm_context=previous_warm_context,
             source_catalog=source_catalog or {}, scope=scope, snapshot_time=snapshot_time,
             coverage=coverage or {})

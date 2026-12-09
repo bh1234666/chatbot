@@ -575,7 +575,7 @@ def _merge_reviewed_quotes(doc, decisions, previous, turns, aliases):
             keys.append(entry['turn_key'])
 
 
-def _preserve_unresolved(doc, decisions, previous, sources, turns, aliases):
+def _preserve_unresolved(doc, decisions, previous, sources, turns, aliases, *, receipts=None):
     """The overview can be rewritten freely; removing a pending quote needs later evidence."""
     prior = (previous or {}).get('open_self_quotes') or []
     if not prior:
@@ -605,8 +605,21 @@ def _preserve_unresolved(doc, decisions, previous, sources, turns, aliases):
         if key not in sources or proof_key not in sources or sources[key]['watermark'] >= sources[proof_key]['watermark']:
             continue
         later = latest.get(proof_key,{})
-        if any(proof in (later.get(f) or '') for f in ('original_incoming','virtual_person_reply')):
+        # Bind the claimed resolution to a named subject in the same utterance.
+        # A bare "never mind" about a different topic cannot close this quote.
+        subject = decision.get('subject_span')
+        if (not isinstance(subject,str) or not subject.strip() or subject not in span
+                or (key,span) not in {(q['turn_key'],q['quote']) for q in prior}):
+            continue
+        for field in ('original_incoming','virtual_person_reply'):
+            utterance = later.get(field) or ''
+            if proof not in utterance or subject not in proof:
+                continue
+            if receipts is not None and (key,span) not in removed:
+                receipts.append({'open_key':key,'open_quote':span,'later_key':proof_key,
+                                 'later_quote':proof,'later_part':field,'subject_span':subject})
             removed.add((key,span))
+            break
     removed.intersection_update((q['turn_key'],q['quote']) for q in prior)
     for q in prior:
         key, span = q['turn_key'], q['quote']
@@ -705,6 +718,7 @@ def flush_archive_summary(surfaces, archive_id):
     response = surfaces._advisory_complete(model_messages,
         [], timeout_seconds=30, audit_context={'stage':'archive_warm_memory'},
         options={'thinking':'disabled','response_format':'json_object'})
+    resolution_receipts = []
     if scope:
         try:
             doc=json.loads(response.get('content') or '')
@@ -712,7 +726,7 @@ def flush_archive_summary(surfaces, archive_id):
             selected = _review_new_commitments(doc, decisions, previous, source_aliases)
             _merge_reviewed_quotes(doc, selected, previous, turns, source_aliases)
             closed = doc.pop('resolved_self_quotes', None)
-            _preserve_unresolved(doc, closed, previous, sources, turns, source_aliases)
+            _preserve_unresolved(doc, closed, previous, sources, turns, source_aliases, receipts=resolution_receipts)
             response={**response,'content':_json(doc)}
         except (TypeError,ValueError,AttributeError):
             pass
@@ -771,6 +785,8 @@ def flush_archive_summary(surfaces, archive_id):
     source_batch = [{'turn_key':item['turn_key'], 'turn':json.loads(item['turn_json']), 'queued_at':item['created_at']} for item in batch]
     if scope:
         source_batch[0]['source_window_coverage'] = coverage
+        if resolution_receipts:
+            source_batch[0]['resolved_commitment_evidence'] = resolution_receipts
     batch_hash = _hash({'scope':scope,'retirement_sequence':retirement_sequence,'source_keys':[item['turn_key'] for item in batch]}) if scope else hashlib.sha256(json.dumps([item['turn_key'] for item in batch], ensure_ascii=False, separators=(',',':')).encode()).hexdigest()
     change_reason = decoded.get('change_reason')
     reason_source = 'model_provided' if change_reason else 'legacy_protocol_unspecified'
