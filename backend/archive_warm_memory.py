@@ -558,6 +558,53 @@ def _merge_reviewed_quotes(doc, decisions, previous, turns, aliases):
             keys.append(entry['turn_key'])
 
 
+def _preserve_unresolved(doc, decisions, previous, sources, turns, aliases):
+    """The overview can be rewritten freely; removing a pending quote needs later evidence."""
+    prior = (previous or {}).get('open_self_quotes') or []
+    if not prior:
+        return
+    warm = doc.get('warm_context')
+    if warm is None or warm == '':
+        reverse = {value:key for key,value in aliases.items()}
+        warm = {'description': (previous['description'] if warm is None else ''),
+                'source_turn_keys': [reverse.get(k,k) for k in previous['source_turn_keys']] if warm is None else []}
+    if not isinstance(warm,dict):
+        return
+    active = _quote_selection(warm, previous, aliases)
+    keys = warm.get('source_turn_keys')
+    if not isinstance(active,list) or not isinstance(keys,list):
+        return
+    reverse = {value:key for key,value in aliases.items()}
+    latest = {t['turn_key']:t for t in turns if not t.get('source_unavailable')}
+    removed = set()
+    for decision in decisions if isinstance(decisions,list) else ():
+        if not isinstance(decision,dict):
+            continue
+        vals = [decision.get(k) for k in ('open_key','open_quote','later_key','later_quote')]
+        if not all(isinstance(v,str) and v.strip() for v in vals):
+            continue
+        key, span, proof_key, proof = vals
+        key, proof_key = aliases.get(key,key), aliases.get(proof_key,proof_key)
+        if key not in sources or proof_key not in sources or sources[key]['watermark'] >= sources[proof_key]['watermark']:
+            continue
+        later = latest.get(proof_key,{})
+        if any(proof in (later.get(f) or '') for f in ('original_incoming','virtual_person_reply')):
+            removed.add((key,span))
+    removed.intersection_update((q['turn_key'],q['quote']) for q in prior)
+    for q in prior:
+        key, span = q['turn_key'], q['quote']
+        entry = {'turn_key':reverse.get(key,key), 'quote':span}
+        if (key,span) in removed:
+            active[:] = [v for v in active if v != entry and v != {'turn_key':key,'quote':span}]
+        elif entry not in active:
+            active.append(entry)
+        if entry in active and entry['turn_key'] not in keys:
+            keys.append(entry['turn_key'])
+    if active and not warm.get('description'):
+        warm['description']='待兑现的交流约定见所引原话。'
+    doc['warm_context'] = warm if warm.get('description') else ''
+
+
 def flush_archive_summary(surfaces, archive_id):
     """One original bounded model call and one source/version guarded commit."""
     if surfaces._activation_stopped.is_set():
@@ -647,25 +694,7 @@ def flush_archive_summary(surfaces, archive_id):
             decisions=doc.pop('commitment_decisions',None)
             _merge_reviewed_quotes(doc, decisions, previous, turns, source_aliases)
             closed = doc.pop('resolved_self_quotes', None)
-            if closed and isinstance(closed,list) and previous and isinstance(doc.get('warm_context'),dict):
-                warm_doc = doc['warm_context']
-                active = _quote_selection(warm_doc, previous, source_aliases)
-                if isinstance(active,list):
-                    prior = {(q['turn_key'],q['quote']) for q in previous.get('open_self_quotes',[])}
-                    latest = {t['turn_key']:t for t in turns if not t.get('source_unavailable')}
-                    for decision in closed:
-                        if not isinstance(decision,dict):continue
-                        key, proof_key, proof = (decision.get(k) for k in ('open_key','later_key','later_quote'))
-                        if not all(isinstance(x,str) and x.strip() for x in (key,proof_key,proof)):continue
-                        original = source_aliases.get(key,key)
-                        update_key = source_aliases.get(proof_key,proof_key)
-                        turn = latest.get(update_key,{})
-                        if (original not in sources or update_key not in sources or
-                                sources[original]['watermark'] >= sources[update_key]['watermark']):continue
-                        if not any(proof in (turn.get(field) or '') for field in ('original_incoming','virtual_person_reply')):continue
-                        active[:] = [q for q in active if not (isinstance(q,dict) and
-                            source_aliases.get(q.get('turn_key'),q.get('turn_key')) == original and
-                            (original,q.get('quote')) in prior and q.get('quote') == decision.get('open_quote'))]
+            _preserve_unresolved(doc, closed, previous, sources, turns, source_aliases)
             response={**response,'content':_json(doc)}
         except (TypeError,ValueError,AttributeError):
             pass
