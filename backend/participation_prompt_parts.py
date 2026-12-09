@@ -129,7 +129,7 @@ def decision_fragments(*, communication_message, require_reply_handoff=False, ex
         '默认续谈引用里的对象，只有正文明确转问SELF才改变话题中心。native_relations只说明账号等值，不替你解释问意。'
         '随后判断谁应回应。participation_check=self和participation_role=addressee说明SELF是回答者，'
         '不表示命题中的属性、作品、动作或经历属于SELF；原生@也不填补被省略的命题主体。允许回应关于别人的问题。'
-        'reason说明参与依据，communicative_intent只移交交流目的；不要在其中预填事实结论或把第三方命题改成SELF的命题。'
+        'reason说明参与依据，communicative_intent只移交交流目的；不要在其中预填事实结论或把第三方命题改成SELF的命题。特别是历史问题，交接写明谁问谁的哪件事即可；窗口未带入的事实能否查到、是否需要估算，都由执行阶段检索后决定。'
         '未知引用不以附近SELF的旧话补全，同名人物按原生QQ区分。再结合当前archive有来源的完整人物发展、心情、关系和温记忆判断意愿与投入。'
         '平台身份与工具能力不自动构成兴趣或同类关系；正常程序员讨论、共同玩笑、纠正和有依据的隐含接话均保留。'
         '新普通REPLY的每个act仍提供participation_role，输出原decision JSON，不复述输入的人设或场景JSON。')

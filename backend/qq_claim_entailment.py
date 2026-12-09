@@ -146,6 +146,10 @@ DELIVERY_FULFILLMENT_INSTRUCTION = (
 
 def instruction(data):
     policy = QUICK_REVIEW + (
+        'historical_quantity：对照本项带出处的原话核对已发送候选里的盘点值和盘点时间。仅在答复涉及该历史数量时适用。'
+        '后续发生相关事件不证明同一统计口径的现值。若候选从旧盘点另报今天的区间、下界、上界或一定增长，原话却无后来总数或完整净变化，判supported=false，reason指出删去哪句并保留哪次实测。'
+        '按历史时点转述实测值、明确目前未知应通过。若其他已绑定原话确实给出后来盘点或可核实的完整变化，也可通过。'
+
         '只检查claims实际列出的check_kind。plan_fidelity：成稿有没有明显改掉计划的结论、主体、'
         '必要含义或执行状态；自然改写不算问题。Round3负责把R2对SELF的AI/模型技术化自称转换为已绑定人物的自然发言，'
         'R2只供技术信息和实质材料，R3可自主丢弃部分内容；不要求覆盖每个point，不因省略可选解释、重复信息或R2拟议态度否决。'
@@ -541,6 +545,28 @@ def projection(prepared, response, messages, owner_scope, handle_id):
             'evidence_catalog': contextual, 'review_context': _review_context(prepared),
             'claims': [{'claim_id': 'outgoing:plan-fidelity', 'check_kind': 'plan_fidelity',
                 'span': final_text.strip(), 'support_sources': [], 'discourse_only': []}]}
+        count_reads = []
+        for row in contextual:
+            if row.get('kind') != 'tool_execution_evidence':
+                continue
+            proof = _object(row.get('text'))
+            if proof.get('tool_id') != 'memory.retrieve':
+                continue
+            for obs in proof.get('observed_content') or []:
+                if not isinstance(obs,dict) or obs.get('matching') != 'number_unit':
+                    continue
+                for ex in obs.get('quantity_examples') or []:
+                    if not isinstance(ex,dict) or not ex.get('text'):
+                        continue
+                    ref = row['record_id'] + '/' + ex['source_ref'] + ':' + str(ex['offset'])
+                    if any(c['record_id']==ref for c in count_reads):
+                        continue
+                    count_reads.append({'record_id':ref,'kind':'participant_message',
+                        'text':ex['text'],'speaker_qq':ex.get('sender_qq')})
+        if count_reads:
+            data['claims'].append({'claim_id':'outgoing:measured-quantity',
+                'check_kind':'historical_quantity','span':final_text.strip(),
+                'support_sources':count_reads,'discourse_only':[]})
         persona_sources = _persona_identity_sources(messages, owner_scope, handle_id)
         if persona_sources:
             request_sources = ((payload.get('attribution_context') or {}).get('request_context') or {}).get('records') or []
@@ -1129,7 +1155,7 @@ def content_error(result, prepared, rendered, render_messages):
         return {'code': 'RENDER_PERSONA_IDENTITY_CONFLICT', 'reason': reason,
                 'identity_guard': 'source_bound_persona_review'}
     if any(originals.get(item['claim_id'], {}).get('check_kind') in {
-            'communication_coverage', 'delivery_fulfillment'}
+            'communication_coverage', 'delivery_fulfillment', 'historical_quantity'}
             for item in gaps):
         # Delivery coverage is an R2 meaning/ownership decision even when R3
         # changed the words. Wording-only retries cannot resolve this gap.
