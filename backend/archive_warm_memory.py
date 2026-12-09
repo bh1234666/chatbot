@@ -525,6 +525,39 @@ def _quote_selection(document, previous, source_aliases):
     return document['open_self_quotes']
 
 
+def _merge_reviewed_quotes(doc, decisions, previous, turns, aliases):
+    """A prose no-op can accompany a new, source-verified SELF decision."""
+    if not isinstance(decisions, dict):
+        return
+    observed = {t['turn_key']: t.get('virtual_person_reply') or '' for t in turns
+                if t.get('self_output_status') in ('visible_offline_transcript','confirmed_delivery')}
+    entries = [{'turn_key': key, 'quote': span} for key, span in decisions.items()
+               if isinstance(span, str) and 0 < len(span.strip()) and len(span) <= 500
+               and span in observed.get(aliases.get(key, key), '')]
+    if not entries:
+        return
+    warm = doc.get('warm_context')
+    if warm is None:
+        # No replacement overview: copy the last valid snapshot into the same
+        # source-key namespace as the model answer before merging new quotes.
+        reverse = {value:key for key,value in aliases.items()}
+        old = previous or {}
+        warm = {'description': old.get('description') or '待兑现的交流约定见所引原话。',
+                'source_turn_keys':[reverse.get(k,k) for k in old.get('source_turn_keys', [])]}
+        doc['warm_context'] = warm
+    if not isinstance(warm,dict):
+        return
+    spans = _quote_selection(warm, previous, aliases)
+    if not isinstance(spans,list):
+        return
+    for entry in entries:
+        if entry not in spans:
+            spans.append(entry)
+        keys = warm.get('source_turn_keys')
+        if isinstance(keys,list) and entry['turn_key'] not in keys:
+            keys.append(entry['turn_key'])
+
+
 def flush_archive_summary(surfaces, archive_id):
     """One original bounded model call and one source/version guarded commit."""
     if surfaces._activation_stopped.is_set():
@@ -612,17 +645,7 @@ def flush_archive_summary(surfaces, archive_id):
         try:
             doc=json.loads(response.get('content') or '')
             decisions=doc.pop('commitment_decisions',None)
-            warm_doc=doc.get('warm_context')
-            if isinstance(decisions,dict) and isinstance(warm_doc,dict):
-                spans = _quote_selection(warm_doc, previous, source_aliases)
-                observed={t['turn_key']:t.get('virtual_person_reply') for t in turns
-                          if t.get('self_output_status') in ('visible_offline_transcript','confirmed_delivery')}
-                if isinstance(spans,list):
-                    for key,span in decisions.items():
-                        original=observed.get(source_aliases.get(key,key)) or ''
-                        if isinstance(span,str) and 0<len(span.strip())<=500 and span in original:
-                            entry={'turn_key':key,'quote':span}
-                            if entry not in spans:spans.append(entry)
+            _merge_reviewed_quotes(doc, decisions, previous, turns, source_aliases)
             response={**response,'content':_json(doc)}
         except (TypeError,ValueError,AttributeError):
             pass
