@@ -575,7 +575,7 @@ def flush_archive_summary(surfaces, archive_id):
         archive['last_summary'], [_model_turn(turn) for turn in turns], **warm_options))
     response = surfaces._advisory_complete(model_messages,
         [], timeout_seconds=30, audit_context={'stage':'archive_warm_memory'},
-        options={'thinking':'low','response_format':'json_object'})
+        options={'thinking':'disabled','response_format':'json_object'})
     response = restore_source_keys(response, source_aliases)
     if surfaces._activation_stopped.is_set():
         return {'state': 'stopping', 'pending': True}
