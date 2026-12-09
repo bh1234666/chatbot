@@ -32,10 +32,10 @@ def memory_update_messages(previous_memory: str, turns: list[dict[str, Any]], *,
     prompt = MEMORY_UPDATE_PROMPT
     if scope is not None:
         prompt += "\n\n" + WARM_CONTEXT_PROMPT + (
-            '另在 warm_context 对象中写 open_self_quotes 数组：单独检查每条 virtual_person_reply 中 SELF 已经明确承接、但尚待兑现的未来交流动作。'
+            '先提取未来交流安排，再写概况。尚未到日期的提醒也要现在登记，不能等到当天才从近期历史寻找。在 warm_context 对象中写 open_self_quotes 数组：单独检查每条 virtual_person_reply 中 SELF 已经明确承接、但尚待兑现的未来交流动作。'
             '每项只含 turn_key、quote，quote 必须逐字复制 SELF 原话的一段连续文字，保留指代对象和时机，不把成员自己的安排当作 SELF 承诺。'
             '上一快照仍有效的原样保留 turn_key 和 quote；取消、已办、已说过或已过时的移除，没有则 []。最多16项，每段至多500字。'
-            '不要把建议、客套、假设、泛泛表示愿意帮助当作承诺。整个结果顶层只含 memory、change_reason、warm_context。')
+            '不要把建议、客套、假设、泛泛表示愿意帮助当作承诺。顶层 commitment_decisions 是对本批各条 SELF 回复的逐条检查（turn_key 到 null 或承诺原句的映射）；其余顶层字段为 memory、change_reason、warm_context。各次判定以整批后续信息为准。')
         content.update(previous_warm_context=previous_warm_context,
             source_catalog=source_catalog or {}, scope=scope, snapshot_time=snapshot_time,
             coverage=coverage or {})

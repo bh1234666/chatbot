@@ -597,7 +597,33 @@ def flush_archive_summary(surfaces, archive_id):
     response = surfaces._advisory_complete(model_messages,
         [], timeout_seconds=30, audit_context={'stage':'archive_warm_memory'},
         options={'thinking':'disabled','response_format':'json_object'})
+    if scope:
+        try:
+            doc=json.loads(response.get('content') or '')
+            decisions=doc.pop('commitment_decisions',None)
+            warm_doc=doc.get('warm_context')
+            if isinstance(decisions,dict) and isinstance(warm_doc,dict):
+                spans=warm_doc.setdefault('open_self_quotes',[])
+                observed={t['turn_key']:t.get('virtual_person_reply') for t in turns
+                          if t.get('self_output_status') in ('visible_offline_transcript','confirmed_delivery')}
+                if isinstance(spans,list):
+                    for key,span in decisions.items():
+                        original=observed.get(source_aliases.get(key,key)) or ''
+                        if isinstance(span,str) and 0<len(span.strip())<=500 and span in original:
+                            entry={'turn_key':key,'quote':span}
+                            if entry not in spans:spans.append(entry)
+            response={**response,'content':_json(doc)}
+        except (TypeError,ValueError,AttributeError):
+            pass
     response = restore_source_keys(response, source_aliases)
+    try:
+        update = json.loads(response.get('content') or '')
+    except (ValueError, TypeError):
+        update = None
+    if isinstance(update,dict):
+        notes = {k for k in ('type','change_reason_warm') if isinstance(update.get(k),str)}
+        if notes:
+            response = {**response,'content':_json({k:v for k,v in update.items() if k not in notes})}
     if surfaces._activation_stopped.is_set():
         return {'state': 'stopping', 'pending': True}
     summary = parse_memory_update(response.get('content'), archive['last_summary'])
@@ -612,6 +638,12 @@ def flush_archive_summary(surfaces, archive_id):
     warm = parse_warm_context(candidate, previous, sources) if warm_requested else old_content
     if isinstance(warm,dict) and isinstance(candidate,dict):
         retained = []
+        if 'open_self_quotes' not in decoded['warm_context']:
+            # A partial/legacy projection did not decide to close the register.
+            quotes = [{'turn_key':q['turn_key'],'quote':q['quote']}
+                      for q in (previous or {}).get('open_self_quotes',[])]
+        elif quotes is None:
+            return {'state':'invalid_warm_context','pending':True,'retry_after_seconds':30}
         if quotes is not None:
             if not isinstance(quotes,list) or len(quotes)>16:
                 return {'state':'invalid_warm_context','pending':True,'retry_after_seconds':30}

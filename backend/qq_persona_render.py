@@ -125,6 +125,13 @@ def _archive_persona_context(authority, scene):
                 'status': warm['status'] if type(warm.get('status')) is str else 'unavailable',
                 'source_turn_keys': [key for key in warm.get('source_turn_keys', []) if type(key) is str]
                     if type(warm.get('source_turn_keys')) is list else []}
+            if warm.get('valid_for_action') is True and warm.get('status')=='as_of_snapshot':
+                keys=set(result['warm_context']['source_turn_keys'])
+                quotes=warm.get('open_self_quotes')
+                if isinstance(quotes,list):
+                    result['warm_context']['open_self_quotes']=[_fields(q,('turn_key','quote','sent_at'))
+                        for q in quotes if isinstance(q,dict) and isinstance(q.get('turn_key'),str)
+                        and q['turn_key'] in keys and isinstance(q.get('quote'),str) and q['quote'].strip()]
     return result or None
 
 
@@ -448,7 +455,12 @@ def _contextual_evidence(attribution):
     return [{'record_id': 'archive:current-warm-overview', 'kind': 'archive_warm_overview',
         'speaker_qq': None, 'text': warm['description'], 'scope': deepcopy(warm['scope']),
         'as_of': warm['as_of'], 'status': warm['status'],
-        'evidence_scope': 'aggregate_background_not_original_speech_or_individual_action'}]
+        'evidence_scope': 'aggregate_background_not_original_speech_or_individual_action'},
+        *[{'record_id':'archive:self-quote:'+sha([q['turn_key'],q['quote']])[:24],
+           'kind':'archive_self_quote','speaker_qq':(attribution.get('self') or {}).get('qq'),
+           'text':q['quote'],'scope':deepcopy(warm['scope']),'sent_at':q.get('sent_at'),
+           'source_turn_key':q['turn_key'],'evidence_scope':'visible_self_statement_not_execution_or_delivery'}
+          for q in warm.get('open_self_quotes',[])]]
 
 
 def _attachment_evidence(messages, body, completed_tools, handle_id, request_context):
