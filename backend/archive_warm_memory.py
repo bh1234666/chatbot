@@ -173,6 +173,13 @@ def _binding(tx, handle_id):
         "sent_at": payload.get('time'), "recalled": payload.get('recalled') is True}, payload
 
 
+def _saved_offline_text(tx, source):
+    from .conversation_memory import _offline_reply
+    row = tx.execute("SELECT result_json FROM operations WHERE handle_id=? AND owner_scope=? AND status='completed'",
+                     (source['handle_id'], source['owner_scope'])).fetchone()
+    return _offline_reply(json.loads(row[0] or '{}')) if row else None
+
+
 def _source_valid(tx, source):
     """Exact source-only lookups, never a search across message history."""
     current = _binding(tx, source.get('handle_id'))
@@ -181,6 +188,10 @@ def _source_valid(tx, source):
     bound, _ = current
     if bound['recalled'] or bound != {k: source[k] for k in bound if k in source}:
         return False
+    if 'offline_output_sha256' in source:
+        text = _saved_offline_text(tx, source)
+        if text is None or hashlib.sha256(text.encode()).hexdigest() != source['offline_output_sha256']:
+            return False
     quote = source.get('quote_source')
     return ((not quote or _source_valid(tx, quote))
             and all(_source_valid(tx, target) for target in source.get('reply_sources', [])))
@@ -348,6 +359,12 @@ def update_archive_summary(surfaces, archive_id, payload, output, result=None, *
         if emission_id:
             turn.update(message='', in_response_to_message_id=turn['message_id'],
                         emission_id=emission_id, task_completion_evidence=False)
+        if source is not None and not confirmed and _reply_context is None and not emission_id:
+            # Only the committed operation can establish a visible transcript.
+            offline = _saved_offline_text(tx, source)
+            if offline:
+                source['offline_output_sha256'] = hashlib.sha256(offline.encode()).hexdigest()
+                turn.update(virtual_person_reply=offline[:6000], self_output_status='visible_offline_transcript')
         turn_key = str(emission_id or payload.get('message_id') or _hash(payload))
         if source is not None:
             turn_key = 'source:'+str(source_handle_id)+(':'+str(emission_id) if emission_id else '')

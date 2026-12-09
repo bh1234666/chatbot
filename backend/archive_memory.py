@@ -20,7 +20,7 @@ virtual_person_reply 是机器人自己生成过的回复，用来理解交流�
 
 WARM_CONTEXT_PROMPT = """本次同一个摘要更新还要维护独立的温记忆 warm_context。上面的 memory 仍只负责长期事实；温记忆是一段有时间背景的群聊整体描述，不是几个关键词、标签或 SELF 的永久设定。
 连贯说明这段时间大家在聊什么、哪些人如何交流、讨论进展、关系背景和仍未接上的话头；有根据才写，不需要机械覆盖所有项目。旁观、SILENT 和成员之间的对话也能形成群聊背景，不要求机器人发过言。不要把别人的讨论、对别人的要求或引用内容改写成 SELF 的经历、任务、喜好或人格。
-scope 是程序绑定的人设、群和特定存档，只能使用该范围的 source_catalog/new_turns 与 previous_warm_context，不能从其他群/存档或未绑定范围的 previous_memory 推导本群温记忆。original_incoming 表示原接收消息；sender_qq/native_author 是外层作者，native_quote.author_qq 是被引用原消息作者，两者不能混为一人。转发、引用和人物陈述仍是有来源的说法，不自动是真实事实。virtual_person_reply 只在 self_output_status=confirmed_delivery 时证明 SELF 确实说过那些话，不证明说法本身正确或已经执行工作。
+scope 是程序绑定的人设、群和特定存档，只能使用该范围的 source_catalog/new_turns 与 previous_warm_context，不能从其他群/存档或未绑定范围的 previous_memory 推导本群温记忆。original_incoming 表示原接收消息；sender_qq/native_author 是外层作者，native_quote.author_qq 是被引用原消息作者，两者不能混为一人。转发、引用和人物陈述仍是有来源的说法，不自动是真实事实。virtual_person_reply 只在 self_output_status=confirmed_delivery 时证明 SELF 确实说过那些话，不证明说法本身正确或已经执行工作。self_output_status=visible_offline_transcript 表示可见存档中的 SELF 原话，不是外部送达、用户已读或执行回执。区分成员自己的打算和 SELF 实际答应的后续动作，保留有用的对象、触发条件与未完成状态；后续取消、变更或兑现时更新。
 按 snapshot_time 复核旧温记忆是否仍适用，说明事情的进展，删去已结束或失去依据的临时话题，不把过去讨论永远写成当前状态。source_catalog 只提供可引用的源键；source_unavailable/withdrawn 的内容不能用作当前依据。若旧温层因来源变化被撤下，不要凭空复原其描述。旧快照由程序留存，不需要在新描述里罗列修改日志。coverage 表明本批只是有容量上限的近期来源窗口；遗漏的原始消息仍在原历史中，但不能假装本次全部读过、统计过或持续关注过。概述应自然描述有来源支持的背景，不能把样本投影说成完整群史。
 在原 JSON 对象中增加可选字段 warm_context：{"description":"一段完整、自然、连贯的群聊整体概况","source_turn_keys":["确实支撑这段描述的源键"]}。description 不超过 4000 字符，至少一个且最多 64 个源键，只能从 source_catalog 中选择；这限制摘要投影体积，不删除原消息。不要输出固定列表或用几个主题词代替描述。null 保留有效的上一温层，空字符串清空当前温层；不要因这批话不重要就清空仍有效的旧背景。change_reason 同时说明长期层或温层的实质修改。"""
 

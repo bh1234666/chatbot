@@ -689,6 +689,16 @@ def _deliver_emission(self, handle_id, *, emission_id=None):
             f"FROM {table} d JOIN operations o ON o.handle_id=d.handle_id "
             "LEFT JOIN qq_inbox i ON i.handle_id=d.handle_id JOIN endpoints e ON e.endpoint_id=d.endpoint_id "
             f"WHERE d.{key}=? AND d.handle_id=?", (slot, handle_id)).fetchone()
+    if (found and not progress and found['status'] == 'DISABLED' and found['operation_status'] == 'completed'
+            and found['group_id'] and found['archive_id']):
+        from .conversation_memory import _offline_reply
+        record = json.loads(found['emission_result_json'] or '{}')
+        plan = json.loads(found['plan_json'] or '{}')
+        if (_offline_reply(record) and not plan.get('source_handle_id')
+                and (plan.get('archive_summary_inputs') or {}).get('target_kind') != 'multiple'
+                and (plan.get('input_target') or {}).get('source_handle_id') in (None, handle_id)):
+            self._update_archive_summary(found['archive_id'], {}, '', {}, source_handle_id=handle_id, enqueue_only=True)
+        return
     if not found or found['status'] != 'QUEUED':
         return
     row = dict(found)
