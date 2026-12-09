@@ -11074,8 +11074,14 @@ class Runtime:
                                     retryable=True, details={'strategy': strategy,
                                         'concrete_strategy_exhausted': True, 'task_preserved': True})
                         if response is None:
+                            preparation_input = messages
+                            coverage = (context_manifest or {}).get('history_coverage') or {}
+                            if (channel=='qq' and not completed_tools and coverage.get('omitted_message_units_for_budget')
+                                    and any(t.get('function',{}).get('name')=='memory.retrieve' for t in enabled_tools)):
+                                preparation_input = [*preparation_input, {'role':'system','content':
+                                    '当前是内容准备阶段，已授权的历史超出了窗口。若旧信息可能改变本轮要说的话，先用 memory.retrieve 搜索再决定。选词指向活动的目的、过去的限制、相关人物或消息日期，而非仅重复眼前的物品。整串字面匹配，多个线索分开查。核对原话、说话者、时间和后来更新；实际有用的细节写进内容点。普通独立的新话题直接回应。'}]
                             response = self._model_complete(
-                            messages, available_tools,
+                            preparation_input, available_tools,
                             {"conversation_id": body.get("conversation_id"), "operation_id": handle_id, "channel": channel,
                              "owner_scope": principal.owner_scope,
                              "group_id": (body.get('envelope') or {}).get('group'),

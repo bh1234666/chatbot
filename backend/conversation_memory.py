@@ -2,12 +2,25 @@
 from __future__ import annotations
 
 import json
+import hashlib
+
+
 from contextlib import nullcontext
 from typing import Any
 
 from .domain import DomainFault, Principal, scope_contains
 
 
+def _offline_reply(result):
+    if not isinstance(result, dict):
+        return None
+    delivery = result.get('delivery') or {}
+    text = result.get('output')
+    if (isinstance(delivery, dict) and delivery.get('status') == 'DISABLED'
+            and delivery.get('offline_transcript_visible') is True and isinstance(text, str)
+            and delivery.get('offline_transcript_output_sha256') == hashlib.sha256(text.encode()).hexdigest()):
+        return text
+    return None
 QQ_MEMORY_RECALL_GUIDANCE = (
     "The recent prompt window is not the full accessible QQ memory. This tool can recall older "
     "received messages and verified delivered replies within the current authorized Archive/group; "
@@ -59,7 +72,7 @@ def memory_retrieve_descriptor() -> dict[str, Any]:
         "parameters": {"type": "object", "additionalProperties": False, "properties": {
             "query": {"type": "string", "maxLength": 500, "description": "QQ matches the entire query as one literal substring, including spaces; it does not split keywords or perform semantic matching. Use a short distinctive phrase, try alternate wording or omit query to browse. Zero matches only means this query and filters found nothing, not that the record never existed. Local uses committed-memory search."},
             "source_ref": {"type": "string", "maxLength": 200, "description": "Exact source_ref from a prior result. Reads the full source in character pages; cannot change owner, Archive or account. With source_ref, only part, offset and max_chars may accompany it: omit query, sender/message/time filters, order, limit and collection cursors."},
-            "part": {"type": "string", "enum": ["incoming", "delivered_reply", "memory"], "maxLength": 15, "description": "Only with a nonempty source_ref, never with query. QQ source parts are incoming or verified delivered_reply; memory is for Local committed-memory sources."},
+            "part": {"type": "string", "enum": ["incoming", "delivered_reply", "offline_reply", "memory"], "maxLength": 15, "description": "Only with a nonempty source_ref, never with query. QQ source parts are incoming, verified delivered_reply, or hash-bound offline_reply (visible transcript only; not a delivery receipt); memory is for Local committed-memory sources."},
             "offset": {"type": "integer", "minimum": 0, "description": "Zero-based character offset within source_ref, not a message cursor. Requires source_ref; default 0."},
             "max_chars": {"type": "integer", "minimum": 1, "maximum": 6000, "description": "Character limit for an exact source_ref page, never a search argument. Default 1500; up to 6000 is supported. The result and its next_call preserve an explicit limit."},
             "sender_qq": {"type": "string", "maxLength": 40, "description": "Exact stable QQ number of the original incoming speaker, not a nickname, quoted person, reply recipient, or subject of a claim. This filters message items only; archive_summary remains shared group material."},
@@ -135,6 +148,12 @@ class ConversationMemoryAdapter:
                         continue
                     if (current.get('text')!=item.get('text')
                             or (item.get('source_sha256') is not None and current.get('source_sha256')!=item['source_sha256'])):stale()
+                    offline=item.get('offline_reply')
+                    if isinstance(offline,dict):
+                        try:page=self._qq(tx,principal,operation,{'source_ref':item['source_ref'],'part':'offline_reply',
+                            'offset':offline.get('offset',0),'max_chars':max(1,min(6000,len(offline.get('text',''))))})
+                        except DomainFault:stale()
+                        if page['text']!=offline.get('text'):stale()
                     reply=item.get('delivered_reply')
                     if isinstance(reply,dict):
                         try:
@@ -335,7 +354,7 @@ class ConversationMemoryAdapter:
             raw_watermark = source_ref.removeprefix("qq-inbox:")
             if not source_ref.startswith("qq-inbox:") or not raw_watermark.isascii() or not raw_watermark.isdecimal() or len(raw_watermark) > 18:
                 raise DomainFault(422, "MEMORY_QUERY_INVALID", "validation", "QQ source_ref must identify an inbox watermark")
-            if args.get("part", "incoming") not in {"incoming", "delivered_reply"}:
+            if args.get("part", "incoming") not in {"incoming", "delivered_reply", "offline_reply"}:
                 raise DomainFault(422, "MEMORY_QUERY_INVALID", "validation", "QQ source part must be incoming or delivered_reply")
             predicates.append("q.watermark=?")
             params.append(int(raw_watermark))
@@ -353,8 +372,12 @@ class ConversationMemoryAdapter:
         # Literal keyword matching is explicit. No model-invented semantic confidence.
         query = args.get("query", "").strip()
         if query:
-            predicates.append("(COALESCE(json_extract(q.payload_json,'$.raw_message'),'') LIKE ? ESCAPE '\\' "
-                              "OR COALESCE(json_extract(q.payload_json,'$.message'),'') LIKE ? ESCAPE '\\' "
+            # Search the same rendered text we return, independent of JSON escaping.
+            tx.create_function("qq_recall_text", 1, lambda data: self.store.qq_history_text(json.loads(data)))
+            tx.create_function("qq_offline_reply", 1, lambda data: _offline_reply(json.loads(data or '{}')))
+            predicates.append("((qq_recall_text(q.payload_json) LIKE ? ESCAPE '\\') "
+                              "OR (json_extract(o.result_json,'$.delivery.status')='DISABLED' AND "
+                              "qq_offline_reply(o.result_json) LIKE ? ESCAPE '\\') "
                               "OR (EXISTS (SELECT 1 FROM qq_runtime_deliveries d WHERE d.handle_id=o.handle_id "
                               "AND d.owner_scope=o.owner_scope AND " + delivery_predicate + " "
                               "AND d.status IN ('APPLIED','PARTIALLY_APPLIED')) AND "
@@ -433,8 +456,19 @@ class ConversationMemoryAdapter:
                         "source_message": {key: item[key] for key in (
                             "source_ref", "message_id", "sender_qq", "sender_name", "sent_at", "received_at", "addressing")}}
                     item["delivered_reply"].update(self._search_preview(item["source_ref"], "delivered_reply", visible, query))
+            offline = _offline_reply(result)
+            if offline is not None and not message.get('recalled'):
+                item['offline_reply'] = {**self._search_preview(item['source_ref'], 'offline_reply', offline, query),
+                    'speaker_qq':current['bot_identity'], 'evidence_status':'visible_offline_transcript_not_delivery'}
             if source_ref:
                 part = args.get("part", "incoming")
+                if part == 'offline_reply':
+                    if 'offline_reply' not in item:
+                        raise DomainFault(404,'MEMORY_SOURCE_NOT_FOUND','not_found','No verified offline transcript for this source')
+                    return {**self._text_page(item['source_ref'],part,offline,offset=args.get('offset',0),max_chars=args.get('max_chars',1500)),
+                        'source_kind':'archive_conversation_source','archive_id':archive_id,'group_id':group,
+                        'source_sha256':source_sha256,'provenance':{'speaker_qq':current['bot_identity'],
+                        'source_message_id':item['message_id'],'evidence_status':'visible_offline_transcript_not_delivery'}}
                 if part == "delivered_reply" and "delivered_reply" not in item:
                     raise DomainFault(404, "MEMORY_SOURCE_NOT_FOUND", "not_found", "No verified delivered reply is available for this source")
                 page = self._text_page(item["source_ref"], part, text if part == "incoming" else visible,
