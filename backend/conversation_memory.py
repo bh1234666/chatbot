@@ -9,6 +9,7 @@ import re
 from contextlib import nullcontext
 from typing import Any
 
+from .qq_time_context import provider_time_asia_shanghai
 from .domain import DomainFault, Principal, scope_contains
 
 
@@ -471,7 +472,7 @@ class ConversationMemoryAdapter:
                     start = max(0, match.start()-48)
                     examples.append({"source_ref":"qq-inbox:"+str(wm), "part":"incoming",
                         "source_sha256":_hash(message), "sender_qq":str(message.get("user_id") or ""),
-                        "sent_at":message.get("time"), "offset":start, "subject_clue_present":(not unit_context or _term_offsets(searchable,[unit_context])[0]>=0),
+                        "sent_at":message.get("time"), "sent_at_local":provider_time_asia_shanghai(message.get("time")), "offset":start, "subject_clue_present":(not unit_context or _term_offsets(searchable,[unit_context])[0]>=0),
                         "text":original[start:match.end()+48][:256]})
                     if len(examples)>=12:
                         break
@@ -520,7 +521,7 @@ class ConversationMemoryAdapter:
             item = {"source_ref": "qq-inbox:" + str(row["watermark"]), "watermark": row["watermark"], "source_sha256":source_sha256,
                     "message_id": str(message.get("message_id") or ""), "sender_qq": str(message.get("user_id") or ""),
                     "sender_name": sender.get("card") or sender.get("nickname"), "sent_at": message.get("time"),
-                    "received_at": row["received_at"], "text": text[:1500], "text_truncated": len(text) > 1500,
+                    "received_at": row["received_at"], "sent_at_local":provider_time_asia_shanghai(message.get("time")), "text": text[:1500], "text_truncated": len(text) > 1500,
                     "addressing": self.store.qq_payload_addressing(message)}
             item.update(self._search_preview(item["source_ref"], "incoming", text, query, terms, unit_pattern, unit_context))
             visible = None
@@ -563,7 +564,7 @@ class ConversationMemoryAdapter:
                     raise DomainFault(404, "MEMORY_SOURCE_NOT_FOUND", "not_found", "No verified delivered reply is available for this source")
                 page = self._text_page(item["source_ref"], part, text if part == "incoming" else visible,
                                        offset=args.get("offset", 0), max_chars=args.get("max_chars", 1500))
-                provenance = {key: item[key] for key in ("message_id", "sender_qq", "sender_name", "sent_at", "received_at", "addressing")}
+                provenance = {key: item[key] for key in ("message_id", "sender_qq", "sender_name", "sent_at", "sent_at_local", "received_at", "addressing")}
                 if part == "incoming":
                     # A summary names an inbox source, not a speaker's side of the exchange.
                     # Offer only parts proven visible in this same scoped read.
@@ -617,6 +618,7 @@ class ConversationMemoryAdapter:
                 **({"quantity_evidence": {"kind":"historical_mentions_not_current_inventory",
                     "interpretation":"Read each quotation in context. Neither a later mention nor a new item proves a net increase for the same collection. For a historical count, give the measured value as of its date. A later aggregate requires a new total or verified complete accounting. Do not round or project the historical value to invent that aggregate."}} if unit_pattern is not None else {}),
                 "order": "oldest" if oldest_first else "newest",
+                "relative_time_basis": "Within an old incoming message, yesterday, today and tomorrow are relative to its sent_at_local, not the present turn. When recounting an old event, anchor it to that earlier conversation or omit the relative phrase.",
                 "ordering_basis": "incoming_watermark; delivered replies retain their own receipt time",
                 "has_more": has_more, "next_before_watermark": cursor if not oldest_first else None,
                 "next_after_watermark": cursor if oldest_first else None,

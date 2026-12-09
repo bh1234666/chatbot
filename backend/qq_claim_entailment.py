@@ -146,7 +146,7 @@ DELIVERY_FULFILLMENT_INSTRUCTION = (
 
 def instruction(data):
     policy = QUICK_REVIEW + (
-        'historical_quantity：对照本项带出处的原话核对已发送候选里的盘点值和盘点时间。仅在答复涉及该历史数量时适用。'
+        'historical_quantity：对照本项带出处的原话核对已发送候选里的盘点值和盘点时间。仅在答复涉及该历史数量时适用。旧话中的相对日期以该条发言时间为准。把旧记录的“昨晚”等直接说成本轮的昨晚，且无当前来源，属于时间归属错误。'
         '后续发生相关事件不证明同一统计口径的现值。若候选从旧盘点另报今天的区间、下界、上界或一定增长，原话却无后来总数或完整净变化，判supported=false，reason指出删去哪句并保留哪次实测。'
         '按历史时点转述实测值、明确目前未知应通过。若其他已绑定原话确实给出后来盘点或可核实的完整变化，也可通过。'
 
@@ -562,7 +562,8 @@ def projection(prepared, response, messages, owner_scope, handle_id):
                     if any(c['record_id']==ref for c in count_reads):
                         continue
                     count_reads.append({'record_id':ref,'kind':'participant_message',
-                        'text':ex['text'],'speaker_qq':ex.get('sender_qq')})
+                        'text':ex['text'],'speaker_qq':ex.get('sender_qq'),
+                        'sent_at_local':ex.get('sent_at_local')})
         if count_reads:
             data['claims'].append({'claim_id':'outgoing:measured-quantity',
                 'check_kind':'historical_quantity','span':final_text.strip(),
