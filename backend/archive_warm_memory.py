@@ -646,6 +646,26 @@ def flush_archive_summary(surfaces, archive_id):
             doc=json.loads(response.get('content') or '')
             decisions=doc.pop('commitment_decisions',None)
             _merge_reviewed_quotes(doc, decisions, previous, turns, source_aliases)
+            closed = doc.pop('resolved_self_quotes', None)
+            if closed and isinstance(closed,list) and previous and isinstance(doc.get('warm_context'),dict):
+                warm_doc = doc['warm_context']
+                active = _quote_selection(warm_doc, previous, source_aliases)
+                if isinstance(active,list):
+                    prior = {(q['turn_key'],q['quote']) for q in previous.get('open_self_quotes',[])}
+                    latest = {t['turn_key']:t for t in turns if not t.get('source_unavailable')}
+                    for decision in closed:
+                        if not isinstance(decision,dict):continue
+                        key, proof_key, proof = (decision.get(k) for k in ('open_key','later_key','later_quote'))
+                        if not all(isinstance(x,str) and x.strip() for x in (key,proof_key,proof)):continue
+                        original = source_aliases.get(key,key)
+                        update_key = source_aliases.get(proof_key,proof_key)
+                        turn = latest.get(update_key,{})
+                        if (original not in sources or update_key not in sources or
+                                sources[original]['watermark'] >= sources[update_key]['watermark']):continue
+                        if not any(proof in (turn.get(field) or '') for field in ('original_incoming','virtual_person_reply')):continue
+                        active[:] = [q for q in active if not (isinstance(q,dict) and
+                            source_aliases.get(q.get('turn_key'),q.get('turn_key')) == original and
+                            (original,q.get('quote')) in prior and q.get('quote') == decision.get('open_quote'))]
             response={**response,'content':_json(doc)}
         except (TypeError,ValueError,AttributeError):
             pass
