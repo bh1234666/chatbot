@@ -525,6 +525,22 @@ def _quote_selection(document, previous, source_aliases):
     return document['open_self_quotes']
 
 
+def _review_new_commitments(doc, decisions, previous, aliases):
+    """Only the per-reply ownership decision can introduce a new pending quote.
+    The overview's list may carry previous quotes but cannot bypass attribution.
+    Exact source and visibility checks are performed by _merge_reviewed_quotes.
+    """
+    warm = doc.get('warm_context')
+    if isinstance(warm,dict) and isinstance(warm.get('open_self_quotes'),list):
+        old = {(q['turn_key'],q['quote']) for q in (previous or {}).get('open_self_quotes',[])}
+        warm['open_self_quotes'] = [q for q in warm['open_self_quotes'] if isinstance(q,dict)
+            and isinstance(q.get('turn_key'),str) and isinstance(q.get('quote'),str)
+            and (aliases.get(q['turn_key'],q['turn_key']),q['quote']) in old]
+    return {key:d['quote'] for key,d in decisions.items()
+            if isinstance(d,dict) and d.get('actor')=='SELF' and d.get('kind')=='undertaking'
+            and isinstance(d.get('quote'),str)} if isinstance(decisions,dict) else {}
+
+
 def _merge_reviewed_quotes(doc, decisions, previous, turns, aliases):
     """A prose no-op can accompany a new, source-verified SELF decision."""
     if not isinstance(decisions, dict):
@@ -692,7 +708,8 @@ def flush_archive_summary(surfaces, archive_id):
         try:
             doc=json.loads(response.get('content') or '')
             decisions=doc.pop('commitment_decisions',None)
-            _merge_reviewed_quotes(doc, decisions, previous, turns, source_aliases)
+            selected = _review_new_commitments(doc, decisions, previous, source_aliases)
+            _merge_reviewed_quotes(doc, selected, previous, turns, source_aliases)
             closed = doc.pop('resolved_self_quotes', None)
             _preserve_unresolved(doc, closed, previous, sources, turns, source_aliases)
             response={**response,'content':_json(doc)}
