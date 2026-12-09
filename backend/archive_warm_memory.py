@@ -586,10 +586,21 @@ def _direct_reply_targets(tx, previous, sources, turns):
         if not later or not ref or t.get('source_unavailable'):continue
         bound=_binding(tx,later['handle_id'])
         if not bound:continue
-        parts=bound[1].get('message')
+        from .qq_inbound_content import message_segments
+        parts=message_segments(bound[1].get('message'))
         if not isinstance(parts,list):continue
-        refs=[p.get('data',{}).get('id') for p in parts if isinstance(p,dict) and p.get('type')=='reply' and isinstance(p.get('data'),dict)]
-        if len(refs)!=1 or str(refs[0])!=str(ref):continue
+        replies=[p for p in parts if isinstance(p,dict) and p.get('type')=='reply']
+        if len(replies)!=1 or not isinstance(replies[0].get('data'),dict):continue
+        data=replies[0]['data']
+        ids=[data[k] for k in ('id','message_id') if k in data]
+        if not ids or not all(type(v) in (str,int) and str(v)==str(ref) for v in ids):continue
+        # Keep every authored text segment, including qualifiers after the quote.
+        # No text-only proof of intent for an image, forward, or other attachment.
+        if any(not isinstance(p,dict) or p.get('type') not in {'reply','at','text'} for p in parts):continue
+        words=[p.get('data',{}).get('text') for p in parts if p.get('type')=='text' and isinstance(p.get('data'),dict)]
+        if not words or not all(isinstance(w,str) for w in words):continue
+        authored=''.join(words).strip()
+        if not authored:continue
         matches=[]
         for q in prior:
             key=q['turn_key']; old=sources.get(key)
@@ -612,7 +623,7 @@ def _direct_reply_targets(tx, previous, sources, turns):
                     or json.loads(row['provider_message_id'] or 'null')!=ids or not isinstance(visible,str)
                     or visible!=record.get('output') or hashlib.sha256(visible.encode()).hexdigest()!=row['output_hash']
                     or q['quote'] not in visible):continue
-            matches.append((key,q['quote'],str(ref)))
+            matches.append((key,q['quote'],str(ref),authored))
         if len(matches)==1:targets[t['turn_key']]=matches[0]
     return targets
 
@@ -657,7 +668,9 @@ def _preserve_unresolved(doc, decisions, previous, sources, turns, aliases, *, r
             continue
         for field in ('original_incoming','virtual_person_reply'):
             utterance = later.get(field) or ''
-            if proof not in utterance or (not named and field!='original_incoming'):
+            if proof not in utterance:
+                continue
+            if not named and (field!='original_incoming' or proof.strip().rstrip('。.') != reply[3].strip().rstrip('。.')):
                 continue
             if receipts is not None and (key,span) not in removed:
                 receipts.append({'open_key':key,'open_quote':span,'later_key':proof_key,
