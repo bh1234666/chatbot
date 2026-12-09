@@ -18,7 +18,7 @@ TIMEOUT = 'native009_python_timeout_from_request'
 AUTO_MARKER = '_native009_auto_python_timeout'
 HARDWARE_DIMENSIONS = {'ram_mb','cpu_cores','processes','disk_mb'}
 PINS = {
-    'execution': '8c875df04c06d03c28120f41c90b4b07f11769e2d65643b824f1233449fd2016',
+    'execution': '27521cb0968e061c6e4627fa51796ac889a6592c81d7aafd4a7e8614e6d92c38',
     'control': '2ec89a20b8a4a9de7220d0d566f0c9c48de547d2e427f0a056841bc0df18c666',
     'linux_job': '39dc9c4ee4fbf40c5507fcc78c9e0d8325b0d3b860e6a2bce328b6aa37dad062',
     'artifact_wal': 'ea8628dfe48aaa947eb9412921bc09654adb3801d334399f8ee270886a5290a2',

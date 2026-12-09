@@ -18,7 +18,7 @@ import threading
 ROOT = Path(__file__).resolve().parent
 VERSION = 'native009.context-history.v3-prefix-plan'
 PINS = {
-    'backend/domain.py': '3c7499dea0e8b62339c7d1fcee5ca99527be6f2f4234f316fa6fa27f19a23e57',
+    'backend/domain.py': '67b3d01d235bd8188f5c6945556adba91c62c75b1a74cec92d5c999f8158ec7b',
     'src/application/context_assembler.py': 'a11b6849c194838b39f11909fccd1cf53dabc3caf1b4301f8fadb802da6d6311',
     'src/application/context_wire_projection.py': '63bcb274c343f6e1f8e84bca4d8c6e9a7eb7f104cd21286b952f3000e5c615b8',
 }
