@@ -50,11 +50,12 @@ def project(messages):
                 'prior': [{'open_key':q['turn_key'],'open_quote':q['quote']} for q in prior_items],
                 'subsequent_dialogue': [{'later_key':t['turn_key'],
                     'member_ending':(t.get('original_incoming') or '')[-180:],
+                    **({'verified_self_quote':t['native_quote']['verified_self_quote']} if (t.get('native_quote') or {}).get('verified_self_quote') else {}),
                     'self_ending':(t.get('virtual_person_reply') or '')[-180:]}
                     for t in payload.get('new_turns',[]) if t.get('turn_key')],
                 'scope':'先逐项复核旧约定，再检查新约定。提醒用户办事与那件事本身是两件事：用户确认已收到提醒就已兑现，不必等事情办完。'
                     '若用户取消或确认收到同一件事的提醒，在 resolved_self_quotes 中原样复制对应的 open_key 和 open_quote，'
-                    '并复制 later_key 和 later_quote（确认或取消的原话）。未提及、他人的回应或另一件事不算。 每项另给 subject_span：两段原话都出现的同一事项名称或辨识短语。later_quote 必须同时包含该对象和取消或兑现的原话。无法指明同一事项就暂留；“不用”“好的”“明天”等态度时间词不是对象。'}
+                    '并复制 later_key 和 later_quote（确认或取消的原话）。未提及、他人的回应或另一件事不算。若后续消息带 verified_self_quote，说明它直接引用了唯一待办的原回复。对这条回复明确取消时可以用成员的简短原话作为 later_quote、subject_span 留空。仅仅引用而没有取消或确认的意思时保持待办。其他情况按事项词核对。 每项另给 subject_span：两段原话都出现的同一事项名称或辨识短语。later_quote 必须同时包含该对象和取消或兑现的原话。无法指明同一事项就暂留；“不用”“好的”“明天”等态度时间词不是对象。'}
         payload['self_commitment_check'] = {
             'previous': [{'key':q['turn_key'],'quote':q['quote']} for q in pending.get('open_self_quotes',[])],
             'reply_endings': [{'key':t['turn_key'],'text':t['virtual_person_reply'][-200:]}

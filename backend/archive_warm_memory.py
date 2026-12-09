@@ -575,7 +575,49 @@ def _merge_reviewed_quotes(doc, decisions, previous, turns, aliases):
             keys.append(entry['turn_key'])
 
 
-def _preserve_unresolved(doc, decisions, previous, sources, turns, aliases, *, receipts=None):
+def _direct_reply_targets(tx, previous, sources, turns):
+    """Match native replies only to unambiguous, fully delivered single-message outputs."""
+    prior=(previous or {}).get('open_self_quotes') or []
+    if not prior:return {}
+    targets={}
+    for t in turns:
+        later=sources.get(t['turn_key'])
+        ref=(t.get('native_quote') or {}).get('message_id')
+        if not later or not ref or t.get('source_unavailable'):continue
+        bound=_binding(tx,later['handle_id'])
+        if not bound:continue
+        parts=bound[1].get('message')
+        if not isinstance(parts,list):continue
+        refs=[p.get('data',{}).get('id') for p in parts if isinstance(p,dict) and p.get('type')=='reply' and isinstance(p.get('data'),dict)]
+        if len(refs)!=1 or str(refs[0])!=str(ref):continue
+        matches=[]
+        for q in prior:
+            key=q['turn_key']; old=sources.get(key)
+            if not old or not all(old.get(k)==later.get(k) for k in
+                    ('endpoint_id','bot_identity','archive_id','group_id','conversation_id','owner_scope','sender_qq')):continue
+            if old.get('reply_sources') and any(s.get('sender_qq')!=later['sender_qq'] for s in old['reply_sources']):
+                continue
+            if old['watermark']>=later['watermark'] or old.get('offline_output_sha256'):continue
+            if key not in ('source:'+old['handle_id'],'reply:final:'+old['handle_id']):continue
+            row=tx.execute("SELECT d.provider_message_id,d.output_hash,o.result_json FROM qq_runtime_deliveries d "
+                "JOIN operations o ON o.handle_id=d.handle_id AND o.owner_scope=d.owner_scope "
+                "WHERE d.handle_id=? AND d.owner_scope=? AND d.endpoint_id=? AND d.group_id=? AND d.archive_id=? "
+                "AND o.conversation_id=? AND o.status='completed' AND d.status='APPLIED'",
+                (old['handle_id'],old['owner_scope'],old['endpoint_id'],old['group_id'],old['archive_id'],old['conversation_id'])).fetchone()
+            if not row:continue
+            record=json.loads(row['result_json'] or '{}'); delivery=record.get('delivery') or {}
+            ids=delivery.get('provider_message_ids'); visible=delivery.get('visible_output')
+            if (delivery.get('status')!='APPLIED' or delivery.get('acknowledged_part_count')!=1
+                    or not isinstance(ids,list) or len(ids)!=1 or str(ids[0])!=str(ref)
+                    or json.loads(row['provider_message_id'] or 'null')!=ids or not isinstance(visible,str)
+                    or visible!=record.get('output') or hashlib.sha256(visible.encode()).hexdigest()!=row['output_hash']
+                    or q['quote'] not in visible):continue
+            matches.append((key,q['quote'],str(ref)))
+        if len(matches)==1:targets[t['turn_key']]=matches[0]
+    return targets
+
+
+def _preserve_unresolved(doc, decisions, previous, sources, turns, aliases, *, receipts=None, direct=None):
     """The overview can be rewritten freely; removing a pending quote needs later evidence."""
     prior = (previous or {}).get('open_self_quotes') or []
     if not prior:
@@ -608,16 +650,19 @@ def _preserve_unresolved(doc, decisions, previous, sources, turns, aliases, *, r
         # Bind the claimed resolution to a named subject in the same utterance.
         # A bare "never mind" about a different topic cannot close this quote.
         subject = decision.get('subject_span')
-        if (not isinstance(subject,str) or not subject.strip() or subject not in span
-                or (key,span) not in {(q['turn_key'],q['quote']) for q in prior}):
+        reply = (direct or {}).get(proof_key)
+        linked = reply is not None and reply[:2] == (key,span)
+        named = isinstance(subject,str) and bool(subject.strip()) and subject in span and subject in proof
+        if (not named and not linked) or (key,span) not in {(q['turn_key'],q['quote']) for q in prior}:
             continue
         for field in ('original_incoming','virtual_person_reply'):
             utterance = later.get(field) or ''
-            if proof not in utterance or subject not in proof:
+            if proof not in utterance or (not named and field!='original_incoming'):
                 continue
             if receipts is not None and (key,span) not in removed:
                 receipts.append({'open_key':key,'open_quote':span,'later_key':proof_key,
-                                 'later_quote':proof,'later_part':field,'subject_span':subject})
+                                 'later_quote':proof,'later_part':field,'subject_span':subject if named else None,
+                                 **({'quoted_provider_id':reply[2]} if linked else {})})
             removed.add((key,span))
             break
     removed.intersection_update((q['turn_key'],q['quote']) for q in prior)
@@ -699,6 +744,10 @@ def flush_archive_summary(surfaces, archive_id):
                 # Retain the raw source in the revision below, but do not send
                 # withdrawn text to a new summarization as current evidence.
                 _withhold_turn(turn)
+        direct = _direct_reply_targets(tx, previous, sources, turns)
+        for t in turns:
+            if t['turn_key'] in direct:
+                t['native_quote']['verified_self_quote'] = direct[t['turn_key']][1]
         observed_count = window['observed_count']-window['summarized_observed_count']
         coverage = {'policy':'bounded_recent_source_window','exhaustive':False,
             'pending_source_limit':MAX_PENDING_SOURCES,'batch_source_limit':MAX_BATCH_SOURCES,
@@ -726,7 +775,7 @@ def flush_archive_summary(surfaces, archive_id):
             selected = _review_new_commitments(doc, decisions, previous, source_aliases)
             _merge_reviewed_quotes(doc, selected, previous, turns, source_aliases)
             closed = doc.pop('resolved_self_quotes', None)
-            _preserve_unresolved(doc, closed, previous, sources, turns, source_aliases, receipts=resolution_receipts)
+            _preserve_unresolved(doc, closed, previous, sources, turns, source_aliases, receipts=resolution_receipts, direct=direct)
             response={**response,'content':_json(doc)}
         except (TypeError,ValueError,AttributeError):
             pass
@@ -803,6 +852,8 @@ def flush_archive_summary(surfaces, archive_id):
             source = turn['turn'].get('source')
             if source and _source_valid(tx, source) != was_valid:
                 return {'state':'source_changed','pending':True,'retry_after_seconds':0}
+        if direct and _direct_reply_targets(tx, previous, sources, turns)!=direct:
+            return {'state':'source_changed','pending':True,'retry_after_seconds':0}
         if any(not _source_valid(tx, source) for source in sources.values()):
             return {'state':'source_changed','pending':True,'retry_after_seconds':0}
         prior_batch = tx.execute('SELECT 1 FROM qq_archive_memory_revisions WHERE archive_id=? AND owner_scope=? AND batch_sha256=?',
