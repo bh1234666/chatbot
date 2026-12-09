@@ -553,11 +553,12 @@ def _merge_reviewed_quotes(doc, decisions, previous, turns, aliases):
     if not entries:
         return
     warm = doc.get('warm_context')
-    if warm is None:
+    if warm is None or warm == '':
+        clearing = warm == ''
         # No replacement overview: copy the last valid snapshot into the same
         # source-key namespace as the model answer before merging new quotes.
         reverse = {value:key for key,value in aliases.items()}
-        old = previous or {}
+        old = {} if clearing else (previous or {})
         warm = {'description': old.get('description') or '待兑现的交流约定见所引原话。',
                 'source_turn_keys':[reverse.get(k,k) for k in old.get('source_turn_keys', [])]}
         doc['warm_context'] = warm
