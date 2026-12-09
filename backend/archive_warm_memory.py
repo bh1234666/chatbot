@@ -514,6 +514,17 @@ def _model_turn(turn):
     return projected
 
 
+def _quote_selection(document, previous, source_aliases):
+    # A partial update omitted the register. Retain its items in the model's
+    # source namespace so restore() and the normal authorization checks run.
+    if 'open_self_quotes' not in document:
+        wire_keys = {canonical: alias for alias, canonical in source_aliases.items()}
+        document['open_self_quotes'] = [
+            {'turn_key': wire_keys.get(q['turn_key'], q['turn_key']), 'quote': q['quote']}
+            for q in (previous or {}).get('open_self_quotes', [])]
+    return document['open_self_quotes']
+
+
 def flush_archive_summary(surfaces, archive_id):
     """One original bounded model call and one source/version guarded commit."""
     if surfaces._activation_stopped.is_set():
@@ -603,7 +614,7 @@ def flush_archive_summary(surfaces, archive_id):
             decisions=doc.pop('commitment_decisions',None)
             warm_doc=doc.get('warm_context')
             if isinstance(decisions,dict) and isinstance(warm_doc,dict):
-                spans=warm_doc.setdefault('open_self_quotes',[])
+                spans = _quote_selection(warm_doc, previous, source_aliases)
                 observed={t['turn_key']:t.get('virtual_person_reply') for t in turns
                           if t.get('self_output_status') in ('visible_offline_transcript','confirmed_delivery')}
                 if isinstance(spans,list):
