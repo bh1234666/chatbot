@@ -148,6 +148,7 @@ def instruction(data):
     policy = QUICK_REVIEW + (
         'historical_quantity：对照本项带出处的原话核对已发送候选里的盘点值和盘点时间。仅在答复涉及该历史数量时适用。旧话中的相对日期以该条发言时间为准。把旧记录的“昨晚”等直接说成本轮的昨晚，且无当前来源，属于时间归属错误。'
         '后续发生相关事件不证明同一统计口径的现值。若候选从旧盘点另报今天的区间、下界、上界或一定增长，原话却无后来总数或完整净变化，判supported=false，reason指出删去哪句并保留哪次实测。'
+        '数量检索没有找到可归属的实测值，不是实际用量为零。区分已知数量、假设条件下的建议和未知用量；只有答复声称某个事实数量却没有当前输入或可核对原话支持，才因缺依据判不通过。'
         '按历史时点转述实测值、明确目前未知应通过。若其他已绑定原话确实给出后来盘点或可核实的完整变化，也可通过。'
 
         '只检查claims实际列出的check_kind。plan_fidelity：成稿有没有明显改掉计划的结论、主体、'
@@ -173,7 +174,9 @@ def instruction(data):
         '这是把101的经历冒认成900，不是有原文就通过；写“101说他去过北京”才保留归属。'
         '每个否决项必须含claim_id、supported:false、reason、source_spans数组。'
         '引用只用本项support_sources实际record_id、连续原文span、原speaker_qq；不造来源。'
-        '否决格式示例：{"checks":[{"claim_id":"原ID","supported":false,"reason":"具体冲突",'
+        '两项审查一过一否的完整输出示例（ID仅为示例）：'
+        '{"checks":[{"claim_id":"示例甲","supported":true,"reason":"无明显问题","source_spans":[]},'
+        '{"claim_id":"示例乙","supported":false,"reason":"具体冲突",'
         '"source_spans":[{"record_id":"原来源ID","span":"连续原文","speaker_qq":"原作者QQ"}]}]}。'
         'source_spans必须是对象数组，不能是字符串；原作者为null时原样填null，plan_fidelity引用为空数组。'
         'communication_coverage否决须同时引用原始输入与已发记录，delivery_fulfillment否决须引用原始请求。'
@@ -182,7 +185,9 @@ def instruction(data):
         '该类型也包括明确要求读取、评价已上传或可定位文件，但未尝试工具就以无依据的打不开、没法读取或要求重发代替处理；'
         '没有内容不等于读取失败，SELF旧回复也不是失败回执。真实工具已失败、有来源的必要澄清、明确不承接或普通方法问答不属于该类型。'
         '这不是一般附件缺口、假设、普通意愿或有依据的真实限制，不把这些情况标成该类型；不要求额外模型分析或工具。'
-        '所有项通过用{"ok":true}；否则checks包含每个原claim_id恰好一次。'
+        '所有项均通过才可只用{"ok":true}。有任何否决时，按响应前的required_check_ids逐项填写checks，'
+        '通过项也要列出，不能只列否决项或返回空数组。输出前核对每个原claim_id恰好出现一次。'
+        '重审只按本次请求列出的 ID 作答；不要重交已由宿主留存且本次没有列出的判断。'
     )
     if any(claim.get('check_kind') == 'delivery_fulfillment' for claim in data.get('claims', [])):
         from .qq_content_realization import EXECUTION_COMPLETION_CHECK
@@ -204,6 +209,9 @@ def instruction(data):
             '仅为回一句标签而主动展开“不是人、AI生成、名字没变”等说明，是三阶段表达偏离；'
             '直接问是否AI时简短如实肯定可以通过，确实问生成机制时相关技术说明也应通过。'
             '不要因二阶段写过这些技术自称，就要求三阶段照说或逐点覆盖。')
+    if (data.get('delivery_context') or {}).get('archive_lookup_scope'):
+        policy += (' 核对是否把未查或仅查过一页说成整份历史没有。结合 archive_lookup_scope、已有实际来源和原请求判断。'
+                   '想不起来是人物当下的表达；断言没有记录则需要对应范围的依据，二者不能互换。')
     if data.get('evidence_catalog'):
         policy += (
             'evidence_catalog是原来源所有者已提供的有归属上下文证据，保留kind、speaker_qq、scope和evidence_scope。'
@@ -342,7 +350,7 @@ def _communication_context(payload, *, require_delivery=True):
         'current_speaker': {key: deepcopy(speaker[key]) for key in ('qq', 'role') if key in speaker},
         'current_turn': {key: deepcopy(turn[key]) for key in (
             'text', 'message_id', 'sender_qq', 'group_id', 'archive_id', 'bot_identity',
-            'current_message_received_at', 'root_input_source_id', 'effective_input_source_id',
+            'current_message_received_at', 'current_message_time_asia_shanghai', 'root_input_source_id', 'effective_input_source_id',
             'reply_to', 'reply_reference', 'addressed_to') if key in turn},
         'focus_record_id': request.get('focus_record_id'), 'records': records}
 
@@ -418,6 +426,19 @@ def _delivery_context(payload, prepared):
             if native:
                 row['native_metadata'] = native
         sources.append(row)
+    links = context.get('historical_speech_links')
+    if links and prepared.get('memory_decision_binding'):
+        # The render owner joined current speech with the accepted R2 plan.
+        # Only transfer records that still exist in this same bound view.
+        linked = {r['record_id'] for r in links['decisions']} | set(links['later_same_author_record_ids'])
+        current_speaker = (context.get('current_speaker') or {}).get('qq')
+        speech = [r for r in raw if r['record_id'] in linked and r.get('kind')=='participant_message'
+            and r.get('speaker_qq')==current_speaker and r.get('message_ids')]
+        if linked and {r['record_id'] for r in speech}==linked:
+            sources.extend(deepcopy(r) for r in speech if r['record_id'] not in seen)
+            original['historical_speech_links'] = deepcopy(links)
+    if 'archive_lookup_scope' in context:
+        original['archive_lookup_scope']=deepcopy(context['archive_lookup_scope'])
     original['record_ids'] = [row['record_id'] for row in sources]
     original['artifact_source_context'] = [{key: deepcopy(item[key]) for key in (
         'source_handle_id', 'provider_message_id', 'output_hash', 'reply_source_handle_id') if key in item}
@@ -452,6 +473,54 @@ def _evidence_catalog(payload, owner_scope):
         seen.add(row['record_id'])
         catalog.append(deepcopy(row))
     return catalog
+
+
+def _quantity_observations(contextual):
+    for row in contextual:
+        if row.get('kind') != 'tool_execution_evidence':
+            continue
+        proof = _object(row.get('text'))
+        if proof.get('tool_id') != 'memory.retrieve':
+            continue
+        for observation in proof.get('observed_content') or []:
+            if isinstance(observation, dict) and observation.get('matching') == 'number_unit':
+                yield row, observation
+
+
+def _quantity_sources(contextual):
+    """Bind actual scoped, original-speaker quantity matches before examples."""
+    hits, examples = {}, {}
+    for row, obs in _quantity_observations(contextual):
+        # Historical receipts predate excerpt-level checking. Keep them in the
+        # general catalog; do not upgrade them to subject-bound amount evidence.
+        scope = obs.get('quantity_evidence')
+        if not isinstance(scope, dict) or scope.get('subject_check') != 'excerpt-v1':
+            continue
+        clue = scope.get('unit_context')
+        if not isinstance(clue, str):
+            continue
+        for target, records in ((hits, obs.get('items') or []),
+                                (examples, obs.get('quantity_examples') or [])):
+            for item in records:
+                if not isinstance(item, dict) or item.get('valid_for_action') is False:
+                    continue
+                if target is hits and ((item.get('query_match') or {}).get('in_visible_source') is not True
+                                       or (clue and item.get('subject_clue_in_excerpt') is not True)):
+                    continue
+                if target is examples and item.get('subject_clue_present') is not True:
+                    continue
+                source_ref, offset = item.get('source_ref'), item.get('offset')
+                text, speaker = item.get('text'), item.get('sender_qq')
+                if (not isinstance(source_ref, str) or not source_ref.startswith('qq-inbox:')
+                        or type(offset) is not int or offset < 0
+                        or not isinstance(text, str) or not text.strip()
+                        or not isinstance(speaker, str) or not speaker):
+                    continue
+                key = source_ref, offset
+                target.setdefault(key, {'record_id': f"{row['record_id']}/{source_ref}:{offset}",
+                    'kind': 'participant_message', 'text': text, 'speaker_qq': speaker,
+                    'sent_at_local': item.get('sent_at_local')})
+    return list((hits or examples).values())[:12]
 
 
 def _review_context(prepared):
@@ -545,26 +614,8 @@ def projection(prepared, response, messages, owner_scope, handle_id):
             'evidence_catalog': contextual, 'review_context': _review_context(prepared),
             'claims': [{'claim_id': 'outgoing:plan-fidelity', 'check_kind': 'plan_fidelity',
                 'span': final_text.strip(), 'support_sources': [], 'discourse_only': []}]}
-        count_reads = []
-        for row in contextual:
-            if row.get('kind') != 'tool_execution_evidence':
-                continue
-            proof = _object(row.get('text'))
-            if proof.get('tool_id') != 'memory.retrieve':
-                continue
-            for obs in proof.get('observed_content') or []:
-                if not isinstance(obs,dict) or obs.get('matching') != 'number_unit':
-                    continue
-                for ex in obs.get('quantity_examples') or []:
-                    if not isinstance(ex,dict) or not ex.get('text'):
-                        continue
-                    ref = row['record_id'] + '/' + ex['source_ref'] + ':' + str(ex['offset'])
-                    if any(c['record_id']==ref for c in count_reads):
-                        continue
-                    count_reads.append({'record_id':ref,'kind':'participant_message',
-                        'text':ex['text'],'speaker_qq':ex.get('sender_qq'),
-                        'sent_at_local':ex.get('sent_at_local')})
-        if count_reads:
+        count_reads = _quantity_sources(contextual)
+        if count_reads or any(_quantity_observations(contextual)):
             data['claims'].append({'claim_id':'outgoing:measured-quantity',
                 'check_kind':'historical_quantity','span':final_text.strip(),
                 'support_sources':count_reads,'discourse_only':[]})
@@ -923,6 +974,8 @@ def prompt(current, *, force_shared=False):
         policy += (' source_table仅把完全相同的原始记录无损存储一次。任何来源列表中的source_key须先解引用'
             '该表再判断；列表顺序、support_sources/discourse_only的边界不变。record_id、原文、作者、scope和'
             '未知状态仍取被引用的完整记录；引用输出仍用原record_id，绝不能用source_key代替来源ID。')
+    # A provider-only checklist: do not modify frozen input or grant evidence.
+    data['required_check_ids'] = [claim['claim_id'] for claim in current['input']['claims']]
     ref = 'claim-entailment:' + current['key']
     return [sourced_message({'role': 'system', 'content': policy},
         kind='persona_render_policy', source_ref=ref + ':policy', trust='platform_authority'),
@@ -930,7 +983,83 @@ def prompt(current, *, force_shared=False):
             kind='prepared_result', source_ref=ref + ':sources', trust='untrusted_data')]
 
 
+def _subrequest(current, ids):
+    """Select whole claims without changing their context, anchors or owners."""
+    keep = set(ids)
+    return {**current, 'input': {**current['input'], 'claims': [
+        c for c in current['input']['claims'] if c['claim_id'] in keep]}}
+
+
+def begin_protocol_retry(current, response, diagnostic):
+    """Checkpoint only independently valid rows of the exact frozen review."""
+    ids = [c['claim_id'] for c in current['input']['claims']]
+    value = _object(response.get('content'))
+    rows = value.get('checks')
+    accepted = []
+    if (set(value) == {'checks'} and isinstance(rows, list) and 0 < len(rows) <= len(ids)
+            and not response.get('_invalid_batch') and not response.get('tool_calls')
+            and response.get('finish_reason') in (None,'stop')
+            and all(isinstance(row,dict) and isinstance(row.get('claim_id'),str) for row in rows)):
+        supplied = [row['claim_id'] for row in rows]
+        # Ambiguous IDs or a foreign envelope cannot supply reusable votes.
+        if len(set(supplied)) == len(supplied) and set(supplied) <= set(ids):
+            for row in rows:
+                single = {**response, 'content':json.dumps({'checks':[row]},ensure_ascii=False)}
+                if parse(single, _subrequest(current,[row['claim_id']]))[1] is None:
+                    accepted.append(deepcopy(row))
+            # Do not turn an unexplained whole-envelope rejection into automatic approval.
+            if len(accepted) == len(ids):
+                accepted.clear()
+    present = {row['claim_id'] for row in accepted}
+    current['coverage_retry'] = {'request_key':current['key'],
+        'projection_sha256':render.sha(current['input']), 'accepted':accepted,
+        'pending':[i for i in ids if i not in present], 'diagnostic':deepcopy(diagnostic)}
+    current.pop('response', None)
+    current.pop('budget_review', None)
+
+
+def _pending(current):
+    retry = current['coverage_retry']
+    from .domain import DomainFault
+    if (retry['request_key'] != current['key'] or retry['projection_sha256'] != render.sha(current['input'])):
+        raise DomainFault(409,'CLAIM_REVIEW_CONTEXT_INVALID','runtime','Claim repair is not bound to this review')
+    part = _subrequest(current, retry['pending'])
+    part['repair'] = {'diagnostic':retry['diagnostic'], 'required_ids':retry['pending']}
+    return part
+
+
+def finish_protocol_review(response, current):
+    if 'coverage_retry' not in current:
+        return parse(response,current)
+    retry = current['coverage_retry']
+    corrected, error = parse(response, _pending(current))
+    if error:
+        return None,error
+    by_id = {row['claim_id']:row for row in [*retry['accepted'], *corrected['checks']]}
+    ids = [claim['claim_id'] for claim in current['input']['claims']]
+    if set(by_id) != set(ids):
+        return None,{'code':'RENDER_ATTRIBUTION_REVIEW_INVALID','review_owner':'claim_entailment',
+            'reason':'Reviewer correction failed to cover the original frozen request.'}
+    combined = {**response,'content':json.dumps({'checks':[by_id[i] for i in ids]},ensure_ascii=False)}
+    return parse(combined,current)
+
+
 def complete(current, complete_model, save_checkpoint):
+    if 'coverage_retry' not in current:
+        return _complete(current, complete_model, save_checkpoint)
+    part = _pending(current)
+    # A budget-driven split of this repair is bound to the pending list too.
+    part['key'] = render.sha([current['key'],current['coverage_retry']['pending']])
+    def save_part():
+        if 'budget_review' in part:
+            current['budget_review'] = part['budget_review']
+        else:
+            current.pop('budget_review',None)
+        save_checkpoint()
+    return _complete(part,complete_model,save_part)
+
+
+def _complete(current, complete_model, save_checkpoint):
     """Correct deterministic size failures locally, preserving whole claims.
 
     Ordinary reviews still make exactly one call. Only a concrete pre-dispatch
@@ -1001,7 +1130,7 @@ def complete(current, complete_model, save_checkpoint):
             # existing whole-request repair owner start from a clean batch.
             current.pop('budget_review', None)
             save_checkpoint()
-            return response  # The original owner handles its existing repair protocol.
+            return {**response, '_invalid_batch':True}  # Never reinterpret this reply against a wider parent.
         observed_binding = response.get('provider_binding')
         if observed_binding is not None:
             previous_binding = next((call['provider_binding'] for call in plan['calls']
@@ -1045,6 +1174,8 @@ def parse(response, current):
     def invalid(reason):
         return None, {'code': 'RENDER_ATTRIBUTION_REVIEW_INVALID',
             'review_owner': 'claim_entailment', 'reason': reason}
+    if response.get('_invalid_batch'):
+        return invalid('One review batch did not answer its own exact claims.')
     if response.get('tool_calls') or response.get('finish_reason') not in {None, 'stop'}:
         return invalid('Claim entailment must return a finished JSON review with no tools.')
     value = _object(response.get('content'))
@@ -1145,8 +1276,18 @@ def content_error(result, prepared, rendered, render_messages):
         for item in result['checks'] if not item['supported']]
     if not gaps:
         return None
-    reason = 'Independent review of the actual outgoing span found a content gap: ' + json.dumps(
-        gaps, ensure_ascii=False)
+    # Each review already has an owner-bound original view. Feedback is copied
+    # into the review dialogue on every return; do not embed entire catalogs
+    # and Persona configurations in its prose. Keep the exact rejected votes
+    # and citations, with each distinct outgoing span once. The full execution
+    # projection below remains available to its original authority verifier.
+    spans=list(dict.fromkeys(gap['span'] for gap in gaps))
+    reason = 'Independent review of the actual outgoing span found a content gap: ' + json.dumps({
+        'outgoing_spans':spans,
+        'objections':[{**{k:v for k,v in gap.items() if k not in ('span','source_projection')},
+            'span_index':spans.index(gap['span']),
+            'check_kind':gap['source_projection'].get('check_kind')} for gap in gaps]
+        },ensure_ascii=False,separators=(',',':'))
     if all(originals.get(item['claim_id'], {}).get('check_kind') == 'persona_consistency'
             for item in gaps):
         # Persona expression belongs to R3. Keep the frozen R2 material and

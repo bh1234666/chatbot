@@ -127,6 +127,10 @@ def bind_tool_context_sources(messages, completed_tools, handle_id):
         fact = facts.get(call_id)
         if fact is None:
             continue
+        marker = message.get(SOURCE_KEY) or {}
+        if (marker.get('kind') == 'source_revocation' and marker.get('trust') == 'untrusted_data'
+                and marker.get('source_ref') == 'operation:' + handle_id + ':tool:' + call_id):
+            continue  # The Memory owner maintains the withdrawal envelope.
         try:
             content = json.loads(message.get('content') or '{}')
         except (TypeError, ValueError):

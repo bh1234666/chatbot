@@ -51,6 +51,9 @@ def _tool_material(row):
     for receipt in row.get('receipts') or []:
         if not isinstance(receipt, dict):
             continue
+        if (tool == 'memory.retrieve' and receipt.get('kind') == 'read_observation'
+                and receipt.get('observation_scope') == 'empty_archive_page'):
+            continue
         hashes = _content_hashes(receipt)
         if hashes and receipt.get('outcome') in {None, 'success', 'completed', 'observed'}:
             observations.append({**hashes, **{key: deepcopy(receipt[key]) for key in (

@@ -395,7 +395,7 @@ class ToolResultReader:
         if source_tool == 'memory.retrieve':
             from .conversation_memory import ConversationMemoryAdapter
             try:
-                ConversationMemoryAdapter(self.store).assert_result_current(
+                revocation=ConversationMemoryAdapter(self.store).assert_result_current(
                     principal, handle_id, result, connection=connection)
             except DomainFault as exc:
                 revocation=(exc.details or {}).get('revocation')

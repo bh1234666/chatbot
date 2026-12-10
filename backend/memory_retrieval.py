@@ -49,41 +49,105 @@ class MemoryRetrievalBridge:
               artifact_id TEXT NOT NULL,status TEXT NOT NULL,updated_at TEXT NOT NULL,
               PRIMARY KEY(owner_scope,memory_id))""")
 
-    def committed(self, principal: Principal, memory: dict[str, Any]) -> dict[str, Any]:
+        from .memory_maintenance import MemoryMaintenance
+        self.maintenance = MemoryMaintenance(self)
+
+    def ensure_source(self, principal: Principal, memory: dict[str, Any], *, foreground: bool) -> bool:
+        """Register source and binding together; the existing retrieval worker owns its index job."""
+        identity, scope = memory["id"], principal.owner_scope
         payload = json.dumps(memory["data"]["payload"], ensure_ascii=False,
                              sort_keys=True, separators=(",", ":")).encode("utf-8")
-        artifact = self.control.put_artifact(
-            principal, payload, memory["id"] + ".json", "application/json",
-            transform="memory.commit", producer="memory-rag-maintenance")
-        artifact_id = artifact["artifact_ref"].split(":", 1)[1]
-        result = self.retrieval.maintain_source(principal, {
-            "request_id": "memory-commit-" + memory["id"],
-            "source_kind": "memory_record", "source_ref": artifact_id,
-            "source_version": 1, "domain_id": "memory",
-            "content_hash": hashlib.sha256(payload).hexdigest(),
-            "byte_count": len(payload), "mime": "application/json",
-            "estimated_tokens": max(1, len(payload) // 4), "pages": 0,
-            "estimated_chunks": 1, "expected_version": 0,
-        })
+        digest = hashlib.sha256(payload).hexdigest()
+        # Adopt the original immutable Artifact if a process stopped after its commit.
+        # Producer, transform, owner, generated memory name and bytes must all match.
         with self.store.connect() as tx:
+            binding = tx.execute("SELECT artifact_id FROM memory_retrieval_bindings WHERE owner_scope=? AND memory_id=?",
+                                 (scope, identity)).fetchone()
+            prior = tx.execute("""SELECT a.artifact_id FROM artifacts a JOIN artifact_metadata m USING(artifact_id)
+                LEFT JOIN retrieval_sources s ON s.source_ref=a.artifact_id AND s.deployment_id=?
+                    AND s.owner_scope=a.owner_scope AND s.domain_id='memory' AND s.source_kind='memory_record'
+                WHERE a.owner_scope=? AND a.display_name=? AND a.blob_hash=? AND a.status='COMMITTED'
+                AND m.producer='memory-rag-maintenance' AND m.transform='memory.commit'
+                ORDER BY (s.source_id IS NOT NULL) DESC,a.rowid LIMIT 1""",
+                (self.store.deployment_id, scope, identity+".json", digest)).fetchone()
+        if binding and (not prior or prior[0] != binding[0]):
+            raise ValueError("Original memory Artifact is missing or changed")
+        artifact_id = prior[0] if prior else self.control.put_artifact(
+            principal, payload, identity+".json", "application/json",
+            transform="memory.commit", producer="memory-rag-maintenance")["artifact_ref"].split(":",1)[1]
+        with self.store._write_lock, self.store.connect() as tx:
+            tx.execute("BEGIN IMMEDIATE")
+            # A forget or committed correction can race preparation; never rebind it.
+            pending = tx.execute("SELECT operation FROM memory_index_work WHERE owner_scope=? AND memory_id=?",
+                                 (scope, identity)).fetchone()
+            if pending is None or pending[0] != 'index':
+                return False
+            source = tx.execute("SELECT * FROM retrieval_sources WHERE deployment_id=? AND owner_scope=? "
+                                "AND domain_id='memory' AND source_kind='memory_record' AND source_ref=?",
+                                (self.store.deployment_id,scope,artifact_id)).fetchone()
+            if source is None:
+                source_id = self.retrieval.register_source(principal, {
+                    "request_id": "memory-commit-" + identity, "source_kind": "memory_record",
+                    "source_ref": artifact_id, "source_version": 1, "domain_id": "memory",
+                    "content_hash": digest, "byte_count": len(payload), "mime": "application/json",
+                    "estimated_tokens": max(1,len(payload)//4), "pages":0, "estimated_chunks":1,
+                    "expected_version":0}, transaction=tx)["resource_id"]
+            elif source["content_hash"] == digest and source["source_version"] == 1:
+                source_id = source["source_id"]
+            else:
+                raise ValueError("Original memory source identity changed")
+            ready = source is not None and source["status"] == "active"
             tx.execute("INSERT OR REPLACE INTO memory_retrieval_bindings VALUES(?,?,?,?,?,datetime('now'))",
-                       (principal.owner_scope, memory["id"],
-                        result["source"]["resource_id"], artifact_id, "ACTIVE"))
-        return result
+                       (scope, identity, source_id, artifact_id, "ACTIVE" if ready else "INDEXING"))
+            job = tx.execute("SELECT job_id FROM retrieval_jobs WHERE deployment_id=? AND owner_scope=? "
+                "AND source_id=? AND operation='incremental' AND status='queued' LIMIT 1",
+                (self.store.deployment_id,scope,source_id)).fetchone()
+            tx.commit()
+        if not ready and foreground and job:
+            self.retrieval.run_local_job(principal, job[0])
+            with self.store.connect() as tx:
+                ready = tx.execute("UPDATE memory_retrieval_bindings SET status='ACTIVE' WHERE owner_scope=? "
+                    "AND memory_id=? AND source_id=? AND status='INDEXING' AND EXISTS(SELECT 1 FROM retrieval_sources "
+                    "WHERE deployment_id=? AND owner_scope=? AND source_id=? AND status='active')",
+                    (scope,identity,source_id,self.store.deployment_id,scope,source_id)).rowcount == 1
+        return ready
 
-    def removed(self, principal: Principal, memory_id: str) -> dict[str, Any] | None:
+    def removed(self, principal: Principal, memory_id: str):
         with self.store.connect() as tx:
-            row = tx.execute("SELECT source_id FROM memory_retrieval_bindings "
-                             "WHERE owner_scope=? AND memory_id=? AND status='ACTIVE'",
-                             (principal.owner_scope, memory_id)).fetchone()
-        if row is None:
-            return None
-        result = self.retrieval.remove_source(principal, row["source_id"])
+            row = tx.execute("SELECT b.source_id,s.status FROM memory_retrieval_bindings b JOIN retrieval_sources s "
+                "ON s.source_id=b.source_id AND s.owner_scope=b.owner_scope AND s.deployment_id=? "
+                "WHERE b.owner_scope=? AND b.memory_id=? AND b.status!='REMOVED'",
+                (self.store.deployment_id,principal.owner_scope,memory_id)).fetchone()
+            if row is None:
+                # Pre-upgrade crash: an original source may already exist without a binding.
+                # Recover only the source whose committed Artifact matches the original Memory.
+                memory = tx.execute("SELECT payload_json FROM memories WHERE owner_scope=? AND memory_id=?",
+                                    (principal.owner_scope,memory_id)).fetchone()
+                if memory is None:
+                    return
+                payload = json.dumps(json.loads(memory[0]),ensure_ascii=False,sort_keys=True,
+                                     separators=(",", ":")).encode("utf-8")
+                sources = tx.execute("""SELECT s.source_id,s.status,a.artifact_id FROM artifacts a
+                    JOIN artifact_metadata m USING(artifact_id) JOIN retrieval_sources s ON s.source_ref=a.artifact_id
+                    AND s.owner_scope=a.owner_scope WHERE a.owner_scope=? AND a.display_name=? AND a.blob_hash=?
+                    AND m.producer='memory-rag-maintenance' AND m.transform='memory.commit'
+                    AND s.deployment_id=? AND s.domain_id='memory' AND s.source_kind='memory_record'
+                    AND s.content_hash=a.blob_hash AND s.status!='deleted'""",
+                    (principal.owner_scope,memory_id+".json",hashlib.sha256(payload).hexdigest(),
+                     self.store.deployment_id)).fetchall()
+                if not sources:
+                    return
+                if len(sources) != 1:
+                    raise ValueError("Original memory has ambiguous source authority")
+                row = sources[0]
+                tx.execute("INSERT OR REPLACE INTO memory_retrieval_bindings VALUES(?,?,?,?,?,datetime('now'))",
+                    (principal.owner_scope,memory_id,row['source_id'],row['artifact_id'],'REMOVING'))
+        if row["status"] != 'deleted':
+            self.retrieval.remove_source(principal,row['source_id'])
         with self.store.connect() as tx:
             tx.execute("UPDATE memory_retrieval_bindings SET status='REMOVED',updated_at=datetime('now') "
-                       "WHERE owner_scope=? AND memory_id=?",
-                       (principal.owner_scope, memory_id))
-        return result
+                       "WHERE owner_scope=? AND memory_id=? AND source_id=?",
+                       (principal.owner_scope,memory_id,row['source_id']))
 
     def search(self, principal: Principal, query: str, limit: int) -> tuple[str, ...]:
         # A new lookup observes newly committed/forgotten memories. Reusing a

@@ -149,7 +149,7 @@ def attribution_context(messages, handle_id, *, owner_scope=None):
     authority = authority if isinstance(authority, dict) else {}
     group_id, bot_id, sender_id = (_id(authority.get(key)) for key in ('group_id', 'bot_identity', 'sender_qq'))
     current = _fields(authority, ('message_id', 'sender_qq', 'group_id', 'archive_id', 'bot_identity', 'reply_to', 'reply_source_status',
-        'current_message_received_at', 'root_input_source_id', 'effective_input_source_id'))
+        'current_message_received_at', 'current_message_time_asia_shanghai', 'root_input_source_id', 'effective_input_source_id'))
     current['addressed_to'] = _ids(authority.get('addressed_to'))
     original_current = authority.get('current_message_text')
     if isinstance(original_current, str) and len(original_current.encode('utf-8')) <= MAX_RECORD_BYTES:
@@ -253,6 +253,12 @@ def attribution_context(messages, handle_id, *, owner_scope=None):
                             'in_response_to': _fields(turn, ('message_id', 'sender_qq', 'sent_at'))},
                         'text': turn['virtual_person_reply'],
                         'evidence_scope': 'archive_delivered_speech_not_verified_fact_or_execution'})
+
+    from .qq_memory_source_supply import review_records
+    for row in review_records(messages, handle_id, owner_scope=owner_scope,
+            group_id=group_id, archive_id=current.get('archive_id')):
+        # Preserve original speech attribution, not tool or delivery evidence.
+        member({**row, 'group_id': group_id}, row['text'], row['source_ref'])
 
     # Native quote resolution can succeed outside the retained history window.
     # Project that exact original as speech evidence, with the same history
@@ -645,7 +651,7 @@ def _execution_evidence(prepared, messages, body, completed_tools, handle_id,
 
 
 def prompt(prepared, messages, request_text, parameters, handle_id, *, body=None, completed_tools=(),
-        verified_execution_observations=None, reply_configuration=None):
+        verified_execution_observations=None, reply_configuration=None, history_coverage=None):
     """Project expression + attributed speech; exclude raw tools/execution rules."""
     from .qq_content_realization import plan_valid
     if not plan_valid(prepared):
@@ -700,7 +706,18 @@ def prompt(prepared, messages, request_text, parameters, handle_id, *, body=None
     from .qq_reply_policy import reply_policy
     attribution['reply_policy'] = reply_policy(reply_configuration)
     attribution['request_context'] = _request_context(attribution, request_text, handle_id)
+    from .qq_memory_review_links import review_links
+    links = review_links(prepared, messages, handle_id,
+        owner if effective_owner in (None,owner) else None, attribution)
+    if links:
+        attribution['historical_speech_links']=links
     attribution['communication_context'] = {'acts': acts}
+    if (effective_owner==owner and ((body or {}).get('_qq_effective_input') or {}).get('binding',{}).get('handle_id')==handle_id
+            and prepared.get('evidence_sha256')==sha(completed_tools)):
+        from .qq_recall_window import lookup_scope
+        scope=lookup_scope(history_coverage or {},completed_tools,owner)
+        if scope:
+            attribution['archive_lookup_scope']=scope
     attachments, observations = _attachment_evidence(messages, body, completed_tools, handle_id,
         attribution['request_context'])
     if attachments:

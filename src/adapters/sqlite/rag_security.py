@@ -88,6 +88,19 @@ def source_artifact_visible(transaction, deployment_id: str, owner_scope: str, s
     if source is None: return False
     if source['source_kind'] == 'tool_log': return True
     tree = (json.loads(source['classification_json']).get('_source_identity') or {}).get('memory_tree')
+    if tree is None and source['source_kind'] == 'memory_record':
+        # Source registration can already exist when a memory commit is interrupted. Only
+        # artifacts produced by the Memory owner require its live binding; generic RAG
+        # memory records keep the original Artifact authority contract.
+        metadata = transaction.execute("SELECT producer FROM artifact_metadata WHERE artifact_id=?",
+                                       (source['source_ref'],)).fetchone()
+        if metadata and metadata[0] == 'memory-rag-maintenance':
+            current = transaction.execute("SELECT 1 FROM memory_retrieval_bindings b JOIN memories m "
+                "ON m.owner_scope=b.owner_scope AND m.memory_id=b.memory_id WHERE b.owner_scope=? "
+                "AND b.source_id=? AND b.artifact_id=? AND b.status='ACTIVE' AND m.status='COMMITTED'",
+                (owner_scope,source_id,source['source_ref'])).fetchone()
+            if not current:
+                return False
     if tree is not None:
         from pathlib import Path
         from src.domain.retrieval import MemoryTreeIdentity, ValidationError

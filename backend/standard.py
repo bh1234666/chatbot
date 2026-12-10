@@ -579,16 +579,24 @@ class StandardServices:
                 payload.update(reason=reason.strip() if reason is not None else
                                "Withdrawn at the owner's request; original text retained.",
                                original_record_retained=True, valid_for_action=False)
-            self.store._append_event(connection, f"memory:{memory_id}", event_type,
-                                     principal.principal_id, payload, correlation_id=memory_id)
+            event = self.store._append_event(connection, f"memory:{memory_id}", event_type,
+                                             principal.principal_id, payload, correlation_id=memory_id)
+            maintenance = getattr(self.memory_retrieval, "maintenance", None)
+            if maintenance is not None and action in {"commit", "forget"}:
+                maintenance.record(connection, principal.owner_scope, memory_id, principal.principal_id, event, action)
             connection.commit()
         result = self.memory_get(principal, memory_id)
-        if self.memory_retrieval is not None:
+        if maintenance is not None and action in {"commit", "forget"}:
+            if action == "commit" and result["data"].get("supersedes"):
+                maintenance.apply(self, principal.owner_scope, result["data"]["supersedes"])
+            ready = maintenance.apply(self, principal.owner_scope, memory_id, foreground=True)
+            if not ready:
+                result["retrieval_status"] = "pending"
+        elif self.memory_retrieval is not None:
             if action == "commit":
                 self.memory_retrieval.committed(principal, result)
                 if result["data"].get("supersedes"):
-                    self.memory_retrieval.removed(principal,
-                                                  result["data"]["supersedes"])
+                    self.memory_retrieval.removed(principal, result["data"]["supersedes"])
             elif action == "forget":
                 self.memory_retrieval.removed(principal, memory_id)
         return result
@@ -1306,6 +1314,9 @@ class StandardServices:
                 if time.monotonic() >= self._dream_artifact_scan_after:
                     self._dream_artifact_scan_after = time.monotonic() + 5.0
                     self._admit_artifact_index_changes()
+                    memory_maintenance = getattr(self.memory_retrieval, "maintenance", None)
+                    if memory_maintenance is not None and not self._dream_stop.is_set():
+                        memory_maintenance.scan(self)
                     if self._dream_stop.is_set():
                         break
                     with self.store._write_lock, self.store.connect() as connection:

@@ -116,6 +116,19 @@ def normalize(response, stage):
     if not isinstance(value, dict):
         return response, None
     value = deepcopy(value)
+    if stage == 'content_preparation':
+        from .qq_final_utterance import PREPARED_SCHEMA, invalid_schema
+        # A singleton key may carry the protocol discriminator. Transfer only
+        # this explicit label; never infer omitted content, accept sibling keys
+        # or resolve conflicting discriminators. Check the complete inner plan.
+        if set(value) == {PREPARED_SCHEMA} and isinstance(value[PREPARED_SCHEMA], dict) and not changes:
+            inner = value[PREPARED_SCHEMA]
+            if inner.get('schema', PREPARED_SCHEMA) == PREPARED_SCHEMA:
+                flat = {'schema': PREPARED_SCHEMA, **inner}
+                probe = {**response, 'content': json.dumps(flat, ensure_ascii=False)}
+                if invalid_schema(probe, required=True, structured_only=True, require_artifact_selection=True) is None:
+                    value = flat
+                    changes.append({'kind':'restore_explicit_envelope_key'})
     if stage == 'content_preparation' and value.get('schema') == 'qq.prepared-content.v1':
         note = value.get('review_response')
         if isinstance(note, dict) and 'force_pass' in note:
@@ -170,7 +183,7 @@ def normalize(response, stage):
 
 
 def repair(runtime, principal, handle_id, epoch, response, stage, body, *,
-           prepared=None, render_messages=None, progress_state, model_calls, completed_tools=(), iteration=None):
+           prepared=None, render_messages=None, progress_state, model_calls, completed_tools=(), iteration=None, memory_consideration=False):
     """Repair this layer once, using the existing model owner only if necessary."""
     from .model_output_contracts import inspect_output, output_contract
     from . import runtime_backedges
@@ -182,7 +195,7 @@ def repair(runtime, principal, handle_id, epoch, response, stage, body, *,
             'version': VERSION, 'material_revision': runtime_backedges.revision(body, completed_tools),
             'response': {key: deepcopy(response[key]) for key in ('content', 'finish_reason',
                 'model_request_id', 'response_id', 'proxy_request_id', 'model') if key in response}}
-    contract = output_contract(stage, content_plan=stage == 'persona_render')
+    contract = output_contract(stage, content_plan=stage == 'persona_render', memory_consideration=memory_consideration)
     candidate, audit = normalize(response, stage)
     if audit:
         runtime.store.runtime_event(handle_id, 'qq.protocol_response_normalized',
@@ -205,6 +218,9 @@ def repair(runtime, principal, handle_id, epoch, response, stage, body, *,
     except (ValueError, TypeError):
         return candidate
     if not isinstance(original, dict):
+        return candidate
+    if memory_consideration and 'memory_consideration' not in original:
+        # A formatting call cannot decide what an unseen source means.
         return candidate
     material = runtime_backedges.revision(body, completed_tools, (prepared or {}).get('content_plan_sha256'))
     ledger = progress_state.setdefault('qq_protocol_repairs', {})
@@ -238,7 +254,8 @@ def repair(runtime, principal, handle_id, epoch, response, stage, body, *,
     corrected = runtime._model_complete(messages, [], {
         'operation_id': handle_id, 'conversation_id': body.get('conversation_id'),
         'owner_scope': principal.owner_scope, 'group_id': (body.get('envelope') or {}).get('group'),
-        'stage': stage, 'iteration': iteration, 'content_plan': stage == 'persona_render', 'protocol_repair': True},
+        'stage': stage, 'iteration': iteration, 'content_plan': stage == 'persona_render', 'protocol_repair': True,
+        **({'memory_consideration': True} if memory_consideration else {})},
         options={'thinking': 'disabled', 'response_format': 'json_object'})
     provider_binding = corrected.get('provider_binding')
     if isinstance(provider_binding, dict):
@@ -262,6 +279,7 @@ def repair(runtime, principal, handle_id, epoch, response, stage, body, *,
         if field in original and result.get(field) != original[field]:
             preserved = False
     if stage == 'content_preparation':
+        preserved = preserved and original.get('memory_consideration') == result.get('memory_consideration')
         original_note = original.get('review_response')
         result_note = result.get('review_response')
         if original_note is None:

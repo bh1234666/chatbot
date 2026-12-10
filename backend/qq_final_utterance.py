@@ -41,7 +41,7 @@ INSTRUCTION = (
     '这一点也不能塞入一整串反应、复述、原因和结尾；只记当前要表达的态度或信息，不把上下文重述成成稿。'
     'focused只回答眼前具体问题，不把关联知识、背景复述、已说过的能力限制或服务邀约再列成一套答案。'
     '对方只追问一个细节就只准备这个细节；确需详细说明或真实工作交付时才展开必要内容。'
-    '二阶段负责主动召回。一阶段的意图若暗示旧事实存在或不存在、或要求估算，都不构成证据。用户问历史计数时，先在本轮实际调用 memory.retrieve，query 只填被计数对象的量词，match_mode 填 number_unit；unit_context 可用对象名。结合检索原话作答。当页未见目标且有下一页，沿 next_call 查，不要重复查同一批最新对话。对具体旧事实，按答案在原话里可能怎么写来查，而不是只搜提问里的对象。找数量或测量值时优先以量词或单位作 query、match_mode=number_unit；量词常见时用 unit_context 指定同段出现的人物或物件，并可换线索。不要拿问句中的疑问词当答案原话去搜；若只查到了平日习惯，继续找当事人盘点、测量或确认结果的记录；找期限或当时的约定时，取当事人原话中最有辨识度的一小段，避免整句改写。命中后用水位附近的原话确认对象和事件；没有命中就换更短的属性词或单位，不能把未搜到说成没有记录。不用频率推测历史总数。若原话已经盘点过，内容点保留该次实数、计量单位、盘点时间和对象。即使问题只求大概，也用这次可靠读数作答；之后的增减未经完整核对，就用一个内容点回答“上次何时数到多少，此后未重数”。到此收住。不要再给当前值、取整值或上下界；“大概、快到、不超过”也在主张数值，需要独立依据。不要把同一读数写成第二个报数建议。区分写过、寄出、收到和仍保存等不同统计口径；新事件不等于同一集合净增加。用原作者的身份叙述；不要将获知旧记录写成你亲自经历。先以当前发言确定正在谈的事件和仍未确认的状态。历史中即使是同一人、同一话题，也可能是另一次经历；时间线或结果对不上，不把两次对话合成一次。把已确认的事实和当事人仍不知道的事分别写清。若旧细节不改变眼前答案，不用它反驳对方或补全未知结果。准备内容前核对：当前话题、参与人、相对时间或下一步行动，是否可能承接已谈过的经历、偏好、约定或限制？对方在报自己的进度、安排或正在做的事，且已有大量历史未随窗口进入时，先发起一次实际的 memory.retrieve 查询，用眼下的物件、活动、人物，或本轮所处的日历时段作单一短检索词；返回后按相关性取舍。纯粹对眼前独立事物的感想不用搜。一阶段交接的是交流动作，不是对检索范围的限制。近期窗口是节选。若本轮在接续某个人、活动、决定或时间安排，旧偏好、先前经验、尚待确认的状态或曾答应的事可能改变回答，而窗口不足以判断，先用 memory.retrieve 以当事人、主题或约定时间的短原词检索。检索收件记录和自己的可见回复，核对出处、说话者、日期及后来的更改；不要把检索命中当成本轮必提事项。把会改变本轮建议或应当兑现的约定具体写进内容点。现有信息已经足够就直接用它；无关、过期或已办的旧事不硬提。'
+    '二阶段负责主动召回。跨日重逢、当天第一次问候或开始一天时，若有较长的共同历史，先按本条消息的上海日期用 memory.retrieve 的 calendar_day 核对当天约定；不需要用户先提起约定的名字。检索到的是日期线索，只有明确属于对方、当日仍相关且未取消或办完的事项才自然提起。没有就照常接话。一阶段的意图若暗示旧事实存在或不存在、或要求估算，都不构成证据。用户问历史计数时，先在本轮实际调用 memory.retrieve，query 只填被计数对象的量词，match_mode 填 number_unit；unit_context 可用对象名。结合检索原话作答。当页未见目标且有下一页，沿 next_call 查，不要重复查同一批最新对话。对具体旧事实，按答案在原话里可能怎么写来查，而不是只搜提问里的对象。找数量或测量值时优先以量词或单位作 query、match_mode=number_unit；量词常见时用 unit_context 指定同段出现的人物或物件，并可换线索。不要拿问句中的疑问词当答案原话去搜；若只查到了平日习惯，继续找当事人盘点、测量或确认结果的记录；找期限或当时的约定时，取当事人原话中最有辨识度的一小段，避免整句改写。命中后用水位附近的原话确认对象和事件；没有命中就换更短的属性词或单位，不能把未搜到说成没有记录。不用频率推测历史总数。需要据实报用量、预算或备货时，先区分口味偏好、某次行为和实测消耗率。不同场合或前后矛盾的自述不能直接当固定习惯；另查能否澄清，再按证据标明未知。缺人数、周期、单位用量或库存时，只交付已知项目和计算所需的缺项；如需演示，保留变量，不能把示例数字当成可上报的采购单。已明确给足条件则直接算，不要重复问。若原话已经盘点过，内容点保留该次实数、计量单位、盘点时间和对象。即使问题只求大概，也用这次可靠读数作答；之后的增减未经完整核对，就用一个内容点回答“上次何时数到多少，此后未重数”。到此收住。不要再给当前值、取整值或上下界；“大概、快到、不超过”也在主张数值，需要独立依据。不要把同一读数写成第二个报数建议。区分写过、寄出、收到和仍保存等不同统计口径；新事件不等于同一集合净增加。用原作者的身份叙述；不要将获知旧记录写成你亲自经历。先以当前发言确定正在谈的事件和仍未确认的状态。历史中即使是同一人、同一话题，也可能是另一次经历；时间线或结果对不上，不把两次对话合成一次。把已确认的事实和当事人仍不知道的事分别写清。若旧细节不改变眼前答案，不用它反驳对方或补全未知结果。准备内容前核对：当前话题、参与人、相对时间或下一步行动，是否可能承接已谈过的经历、偏好、约定或限制？对方在报自己的进度、安排或正在做的事，且已有大量历史未随窗口进入时，先发起一次实际的 memory.retrieve 查询，用眼下的物件、活动、人物，或本轮所处的日历时段作单一短检索词；返回后按相关性取舍。纯粹对眼前独立事物的感想不用搜。一阶段交接的是交流动作，不是对检索范围的限制。近期窗口是节选。若本轮在接续某个人、活动、决定或时间安排，旧偏好、先前经验、尚待确认的状态或曾答应的事可能改变回答，而窗口不足以判断，先用 memory.retrieve 以当事人、主题或约定时间的短原词检索。检索收件记录和自己的可见回复，核对出处、说话者、日期及后来的更改；不要把检索命中当成本轮必提事项。把会改变本轮建议或应当兑现的约定具体写进内容点。现有信息已经足够就直接用它；无关、过期或已办的旧事不硬提。'
     '人设影响自主态度与参与，不改变原始事实、消息归属或已承接工作的真实完成要求。'
     '群内共享历史不共享任务归属：按原始发送者、问题和回复回执判断谁的什么请求已被回答，'
     '给另一成员的答复不能证明当前用户的请求已完成，准备中或已提交的内容也不等于已发送。'
@@ -132,7 +132,8 @@ def _declared_schema(content):
     return None
 
 
-def invalid_schema(response, *, required=False, structured_only=False, require_artifact_selection=False):
+def invalid_schema(response, *, required=False, structured_only=False, require_artifact_selection=False,
+                   memory_consideration=False):
     """Malformed reserved envelopes must use protocol repair, never plain-text delivery."""
     if response.get('tool_calls'):
         return None
@@ -141,13 +142,13 @@ def invalid_schema(response, *, required=False, structured_only=False, require_a
         if artifact is not None and 'artifact_refs' not in artifact.get('content_plan', {}):
             return {'code': 'QQ_FINAL_UTTERANCE_SCHEMA_INVALID',
                     'expected_schema': PREPARED_SCHEMA, 'reason': 'artifact_selection_required',
-                    'contract_diagnostic': _content_contract_diagnostic(response)}
+                    'contract_diagnostic': _content_contract_diagnostic(response, memory_consideration)}
     if structured_only:
         artifact = parse(response)
         if artifact is None or 'content_plan' not in artifact:
             return {'code': 'QQ_FINAL_UTTERANCE_SCHEMA_INVALID',
                     'expected_schema': PREPARED_SCHEMA, 'reason': 'structured_content_required',
-                    'contract_diagnostic': _content_contract_diagnostic(response)}
+                    'contract_diagnostic': _content_contract_diagnostic(response, memory_consideration)}
     if response.get('finish_reason') not in (None,'stop'):
         # An interrupted final generation is not an ordinary text response.
         return ({'code':'QQ_FINAL_UTTERANCE_SCHEMA_INVALID',
@@ -178,11 +179,12 @@ def invalid_schema(response, *, required=False, structured_only=False, require_a
         'expected_schema':PREPARED_SCHEMA,'reason':'invalid_envelope_shape'}
 
 
-def _content_contract_diagnostic(response):
+def _content_contract_diagnostic(response, memory_consideration=False):
     # Recompute from the actual candidate. Provider metadata and candidate text
     # never supply authority for the runtime's repair instruction.
     from .model_output_contracts import inspect_output, output_contract
-    inspection = inspect_output(response, output_contract('content_preparation'))
+    inspection = inspect_output(response, output_contract('content_preparation',
+        memory_consideration=memory_consideration))
     return inspection.diagnostic or {'kind': 'invalid_envelope_shape',
         'reason': 'The original content parser rejected this envelope; preserve its field constraints.'}
 
@@ -208,7 +210,7 @@ def parse(response):
         return None
     if value.get('schema') == PREPARED_SCHEMA:
         base = {'schema','audience','intent','points'}
-        if not base <= set(value) or set(value) - base - {'review_response','artifact_refs'}:
+        if not base <= set(value) or set(value) - base - {'review_response','artifact_refs','memory_consideration'}:
             return None
         plan = {'intent': value['intent'], 'points': value['points']}
         if 'artifact_refs' in value:
@@ -224,6 +226,17 @@ def parse(response):
         result = {'audience':value['audience'],'text':value['text'].strip()}
     else:
         return None
+    if 'memory_consideration' in value:
+        rows = value['memory_consideration']
+        if (type(rows) is not list or len(rows)>4 or any(
+                type(row) is not dict or set(row)!={'source_ref','status','point_ids'}
+                or type(row['source_ref']) is not str or not 1 <= len(row['source_ref']) <= 200
+                or row['status'] not in ('relevant','cancelled','irrelevant','needs_lookup')
+                or type(row['point_ids']) is not list or len(row['point_ids'])>32
+                or any(type(i) is not int or i < 0 for i in row['point_ids'])
+                for row in rows)):
+            return None
+        result['memory_consideration'] = rows
     if 'review_response' in value:
         note = value['review_response']
         if (type(note) is not dict or set(note) not in ({'action','reason'}, {'action','reason','force_pass'})
@@ -340,6 +353,7 @@ PERSONA_RESPONSE_SCOPE = (
     '按当前人物的态度、兴趣和关系决定回应方式与投入；普通闲聊不必机械逐项答复。'
     '回应方式和投入程度由当前情境决定，内容充分不等于必须展开解释。'
     '这不取消已接受工作的完成要求；本阶段决定意思，不预写人设台词。'
+    '若本轮要按历史习惯估算用量，先分清谁在什么时期实际用了多少、只是想改变习惯，还是只提到了该物品。旧意向不是当前实测。缺少人数、频率或适用期间时，保留已知偏好和未知量；可以给带明示假设的建议，不把假设交给下一阶段当事实。'
 )
 PERSONA_RENDER_CHECK = PERSONA_RESPONSE_SCOPE + (
     'Round2 根据当前有效请求与澄清准备完整内容点，完成事实判断与已接受的执行工作；'

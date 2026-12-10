@@ -449,6 +449,7 @@ def complete(runtime, messages, *, principal, handle_id, snapshot, timeout_secon
             state = progress(lambda value: value.update(initial_advisor_refresh=observation))
     # The compaction/result owner holds raw evidence. Progress contains refs only.
     batches = {}
+    read_facts=[]
     for ref in state.get("exchanges", []):
         with store.connect() as db:
             row = db.execute("SELECT call_json,result_json,projection_json FROM context_compactions "
@@ -468,6 +469,8 @@ def complete(runtime, messages, *, principal, handle_id, snapshot, timeout_secon
         history.append(deepcopy(batch["assistant"]))
         for call in batch["assistant"].get("tool_calls", []):
             if call["id"] in batch["results"]:
+                saved_projection=batch["results"][call["id"]][2]
+                read_facts.append({'call_id':call['id'],'tool_id':saved_projection.get('canonical_tool_id') or saved_projection.get('tool_id')})
                 _append_tool(history, *batch["results"][call["id"]], store, principal=principal, handle_id=handle_id)
             else:
                 # A crash can commit only part of a read batch. Preserve the
@@ -524,6 +527,8 @@ def complete(runtime, messages, *, principal, handle_id, snapshot, timeout_secon
                 continue
             raise DomainFault(504, "MODEL_TIMEOUT", "timeout", "Preparation advisory deadline exhausted", retryable=True)
         try:
+            from .memory_context_refresh import refresh_memory_context_sources
+            refresh_memory_context_sources(runtime.dispatcher,principal,handle_id,history,read_facts)
             call_history = history if enabled else [*history, {"role": "system", "content": FINAL_DECISION_INSTRUCTION}]
             # Preserve reasoning for exploratory reads. The existing final slot
             # must spend its remaining budget on complete QQ decision JSON.
@@ -733,6 +738,7 @@ def complete(runtime, messages, *, principal, handle_id, snapshot, timeout_secon
                                         advisor=advisor_observation))
                                 if state['deadline'] <= time.time():
                                     raise DomainFault(504, 'MODEL_TIMEOUT', 'model', 'Social refresh deadline exhausted')
+                                refresh_memory_context_sources(runtime.dispatcher,principal,handle_id,refresh_messages,read_facts)
                                 refresh_messages = _indexed_participation_messages(refresh_messages, handle_id, handoff_catalog_ref)
                                 refresh_schemas = []
                                 if callable(tool_view):
@@ -843,12 +849,13 @@ def complete(runtime, messages, *, principal, handle_id, snapshot, timeout_secon
                 value.setdefault("exchanges", []).append({"compaction_id": projection["compaction_id"],
                                                            "result_sha256": projection["result_sha256"]})
             progress(record)
+            read_facts.append({'call_id':call['id'],'tool_id':projection.get('canonical_tool_id') or projection.get('tool_id')})
             _append_tool(history, call, result, projection, store, principal=principal, handle_id=handle_id)
 
 
 def _append_tool(history, call, result, projection, store, *, principal=None, handle_id=None):
-    from .corpus_expression_role import resolve_saved_role
-    result = resolve_saved_role(store, principal, handle_id, result,
+    from .memory_context_refresh import project_saved_read
+    result = project_saved_read(store, principal, handle_id, result,
         {'tool_id': (call.get('function') or {}).get('name'), **projection})
     view = store._model_tool_view(result, str((call.get("function") or {}).get("name") or ""))
     if projection.get("compaction_id"):

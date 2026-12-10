@@ -1,7 +1,6 @@
 """Exact R168 compatibility snapshots for owner-created recovered rules.
 
-The baseline set contains 19 distinct texts: 18 historical texts and the current
-rule.  Keep their names and bytes for existing checkpoints and import consumers.
+Keep historical rule text and metadata for existing checkpoints and import consumers.
 """
 from __future__ import annotations
 
@@ -10,7 +9,7 @@ from copy import deepcopy
 from typing import Any
 
 from .preparation_prompt_parts import (S2_RENDER_HANDOFF_RULES as CURRENT_RENDER_INSTRUCTION,
-    VERSION as CURRENT_RULE_VERSION)
+    R12_RENDER_HANDOFF_RULES, VERSION as CURRENT_RULE_VERSION)
 from .prompt_fragments import content_hash
 from .pre_naturalness_prompt import R168_RENDER_INSTRUCTION, R170_RENDER_INSTRUCTION, R175_RENDER_INSTRUCTION
 from .pre_style_stability_prompt import R216_RENDER_INSTRUCTION
@@ -740,7 +739,7 @@ LEGACY_PREPARATION_ALIASES = {
 }
 
 RENDER_INSTRUCTION = CURRENT_RENDER_INSTRUCTION
-_RENDER_INSTRUCTION_VERSIONS = frozenset((*LEGACY_RENDER_ALIASES.values(), R168_RENDER_INSTRUCTION, R170_RENDER_INSTRUCTION, R175_RENDER_INSTRUCTION, R216_RENDER_INSTRUCTION, R217_RENDER_INSTRUCTION, PRE_SEGMENTED_RENDER_INSTRUCTION, PRE_TOOL_REQUEST_RENDER_INSTRUCTION, PRE_PERSONA_IDENTITY_RENDER_INSTRUCTION, CURRENT_RENDER_INSTRUCTION))
+_RENDER_INSTRUCTION_VERSIONS = frozenset((*LEGACY_RENDER_ALIASES.values(), R168_RENDER_INSTRUCTION, R170_RENDER_INSTRUCTION, R175_RENDER_INSTRUCTION, R216_RENDER_INSTRUCTION, R217_RENDER_INSTRUCTION, PRE_SEGMENTED_RENDER_INSTRUCTION, PRE_TOOL_REQUEST_RENDER_INSTRUCTION, PRE_PERSONA_IDENTITY_RENDER_INSTRUCTION, R12_RENDER_HANDOFF_RULES, CURRENT_RENDER_INSTRUCTION))
 LEGACY_RENDER_RULES = tuple(sorted(_RENDER_INSTRUCTION_VERSIONS, key=content_hash))
 LEGACY_RULE_IDS = {value: 's2.render.legacy.' + content_hash(value) for value in LEGACY_RENDER_RULES}
 
@@ -749,6 +748,9 @@ def known_rule(text: str) -> dict[str, Any] | None:
     """Recognize exact code snapshots; this alone does not establish authority."""
     if not isinstance(text, str) or text not in _RENDER_INSTRUCTION_VERSIONS:
         return None
+    if text == R12_RENDER_HANDOFF_RULES:
+        return {'schema': SCHEMA, 'rule_id': CURRENT_RULE_ID, 'version': 12, 'legacy': False,
+                'content_sha256': content_hash(text), 'replacement': CURRENT_RULE_ID}
     if text == PRE_PERSONA_IDENTITY_RENDER_INSTRUCTION:
         return {'schema': SCHEMA, 'rule_id': CURRENT_RULE_ID, 'version': 9, 'legacy': False,
                 'content_sha256': content_hash(text), 'replacement': CURRENT_RULE_ID}

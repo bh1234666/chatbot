@@ -194,8 +194,8 @@ class HistoryArchive:
                 try:
                     bridge.archive(principal.owner_scope,handle_id,'context-history:'+digest,text)
                 except Exception as exc:
-                    self.store.append_operation_event(handle_id,'context_history.index_enqueue_failed',
-                        {'error_type':type(exc).__name__,'source_ref':'context-history:'+digest})
+                    self.store.runtime_event(handle_id,'context_history.index_enqueue_failed',principal.principal_id,
+                        {'error_type':type(exc).__name__,'error_code':getattr(exc,'code',None),'source_ref':'context-history:'+digest})
 
     def read(self, principal, handle_id, arguments, *, connection=None):
         allowed = {"source_ref", "expected_sha256", "offset", "max_chars", "view"}

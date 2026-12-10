@@ -85,12 +85,12 @@ def strict_format_rejected(status_code, error_body) -> bool:
     return names_format and rejects_format
 
 
-def configured_output_format(config, stage, request_options, *, rejected=(), content_plan=False):
+def configured_output_format(config, stage, request_options, *, rejected=(), content_plan=False, memory_consideration=False):
     """Use the configuration owner's opt-in evidence only on existing JSON calls."""
     if (stage not in {'preparation_advisory', 'content_preparation', 'persona_render'}
             or request_options.get('response_format') != {'type': 'json_object'}):
         return None, None
-    contract = output_contract(stage, content_plan=content_plan)
+    contract = output_contract(stage, content_plan=content_plan, memory_consideration=memory_consideration)
     setting = config.get('structured_output') or {}
     identity = ProviderIdentity(str(config.get('endpoint_id') or config.get('base_url') or ''),
         str(config.get('model') or ''), configuration_fingerprint=hashlib.sha256(

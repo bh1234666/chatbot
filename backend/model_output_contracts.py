@@ -150,7 +150,7 @@ def _r3(*, require_attribution):
     return {"anyOf": [rendered, rejection]}
 
 
-def _r2():
+def _r2(*, memory_consideration=False):
     resolution = _object({"review_id": _string(nonempty=True, maximum=2000),
         "disposition": _string(enum=("resolved", "not_applicable", "reviewer_protocol_error")),
         "explanation": _string(nonempty=True, maximum=2000), "basis": _string(nonempty=True, maximum=2000)})
@@ -164,6 +164,13 @@ def _r2():
                     "intent": _string(nonempty=True), "points": _array(_string(nonempty=True), minimum=1),
                     "artifact_refs": _array(artifact_ref, maximum=16, unique=True),
                     "review_response": response}, ("schema", "audience", "intent", "points", "artifact_refs"))
+    if memory_consideration:
+        content['properties'].update({"memory_consideration": _array(_object({
+                        "source_ref": _string(nonempty=True, maximum=200),
+                        "status": _string(enum=("relevant","cancelled","irrelevant","needs_lookup")),
+                        "point_ids": _array({"type":"integer","minimum":0}, maximum=32)
+                    }), maximum=4)})
+        content['required'].append('memory_consideration')
     request = _object({'preparation_request': _object({
         'tool_ids': _array(_string(nonempty=True, maximum=200), minimum=1, maximum=32, unique=True),
         'reason': _string(nonempty=True, maximum=4000),
@@ -211,12 +218,12 @@ class OutputContract:
 
 
 def output_contract(stage: str, *, require_attribution=True, allow_preparation_upgrade=True,
-                    legacy_r1_metadata=True, content_plan=False) -> OutputContract:
+                    legacy_r1_metadata=True, content_plan=False, memory_consideration=False) -> OutputContract:
     stage = {"R1": "preparation_advisory", "R2": "content_preparation", "R3": "persona_render"}.get(stage, stage)
     if stage == "preparation_advisory":
         schema = _r1(allow_upgrade=allow_preparation_upgrade, legacy_metadata=legacy_r1_metadata)
     elif stage == "content_preparation":
-        schema = _r2()
+        schema = _r2(memory_consideration=memory_consideration)
     elif stage == "persona_render":
         if content_plan:
             schema = _r3_content()
@@ -283,6 +290,9 @@ def _issues(value, schema, path="$", *, depth=0):
                        if isinstance(value, dict) and any(
                            isinstance(spec, dict) and "const" in spec and value.get(key) == spec["const"]
                            for key, spec in item.get("properties", {}).items() if key != "schema")]
+            if not matched and isinstance(value, dict) and isinstance(value.get('schema'), str):
+                matched = [i for i, item in enumerate(schema["anyOf"])
+                           if item.get("properties", {}).get("schema", {}).get("const") == value['schema']]
             candidates = [alternatives[i] for i in matched] if matched else alternatives
             issues += min(candidates, key=len)
     return issues

@@ -5,7 +5,7 @@ from .prompt_fragments import PromptFragment, manifest
 from .qq_identity_context import SCENE_INSTRUCTION, PERSONA_IDENTITY_POLICY
 
 STAGE = 'content_preparation'
-VERSION = 12
+VERSION = 13
 
 S2_PREPARATION_PREFIX = (
     "Round2 负责确定本次要表达的内容并完成已接受的实际工作，以结构化内容点交给 Round3。"
@@ -14,6 +14,17 @@ S2_PREPARATION_PREFIX = (
     "人物身份与自我理解仍由本阶段按已绑定人设决定，不能先准备通用模型自我介绍再交给Round3套口吻。"
     "前阶段的 answer、target_source_ids 和 addressee 只交接交流动作、输入来源与应答位置，"
     "没有确定原问题在谈谁，也没有证明任何答案。"
+)
+
+S2_RECALL_FIDELITY = (
+    "是否检索由本阶段按信息缺口自主决定，不把普通问候一律当作无需记忆的闲聊。当前时间与已知约定提示到期事项时，"
+    "可用 memory.retrieve 的 calendar_day 查当日候选，再按事项短词核对后续完成、取消或改期；日期命中只证明提过该日，"
+    "不能证明尚未完成。仍相关的具体提醒放在内容点前部，不用寒暄替代。"
+    "涉及约定或个人偏好时，核对原说话人、对象、条件、期限和后续订正；按原话短词、必要时 all_terms 或 incoming 检索，"
+    "不要把建议、SELF旧回复或一次选择变成对方稳定偏好。临时约定到期或条件解除后不作为永久规则。"
+    "不同记录有冲突时保留各自作者、时间和情境；只有同一对象的明确订正才能替代旧说，不能仅凭最新一句推翻另一情境。"
+    "用量、频率及采购数必须有同一对象和时段的原始依据；未查到不等于零，曾经减少不等于已经戒除。"
+    "缺少人数、次数或每次用量时明确未知并询问必要变量；若给估算，显式列假设，不把估算数字写成记忆事实。"
 )
 
 S2_PREPARATION_BODY = (
@@ -30,6 +41,7 @@ S2_PREPARATION_BODY = (
     "一般方法问答不要求用户先提供具体输入；通用知识不能证明自己的实现或第三方实际机制。"
     "标签、自述和措辞只能证明对方这样说过。假设、预测和虚构按用户要求完成，明确其性质和必要不确定性。"
     "技术内容先完成当前要求，代码须符合声明的输入与条件，不能让 Round3 补算法、步骤或未核实的方案。"
+    + S2_RECALL_FIDELITY +
     "需要证据时使用授权工具；失败在原任务中修复或换方法，保留已成功回执，不重做已有副作用。"
     "材料未出现在摘要或当前附件不等于内容不存在：先按原引用、同群发言者和文件名检索原始文件，"
     "通过 artifact.search、document.extract、artifact.read 获取内容；截断结果按 next_call 分页或分块继续，不能只看摘要就宣称打不开。"
@@ -84,6 +96,8 @@ S2_HANDOFF_CONTINUATION_RULES = (
 S2_PRE_DELIVERY_RULES = S2_PREPARATION_PREFIX + PERSONA_IDENTITY_POLICY + SCENE_INSTRUCTION + S2_PREPARATION_BODY
 S2_PREPARATION_RULES = S2_PRE_DELIVERY_RULES + S2_DELIVERY_RULES
 S2_RENDER_HANDOFF_RULES = S2_PREPARATION_RULES + S2_HANDOFF_CONTINUATION_RULES
+# Prior checkpoints bind this exact text and its original version metadata.
+R12_RENDER_HANDOFF_RULES = S2_RENDER_HANDOFF_RULES.replace(S2_RECALL_FIDELITY, "", 1)
 
 # Existing consumers retain their names during the compatibility migration.
 PREPARATION_INSTRUCTION = S2_PREPARATION_RULES

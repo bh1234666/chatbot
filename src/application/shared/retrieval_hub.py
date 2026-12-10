@@ -296,8 +296,11 @@ class RetrievalHub:
             "memory-remove-" + source_id, source_id,
             Guard(int(row["version"]), int(row["source_version"]), 0,
                   0, 0, 0))
-        result = self.maintenance_service.tombstone_source(
-            SourceMutationCommand(context, source_id, "memory_not_current"))
+        if row["status"] == "deleted":
+            return {"source_id": source_id, "state": "deleted", "cleanup_state": "succeeded"}
+        if row["status"] != "tombstoned":
+            self.maintenance_service.tombstone_source(
+                SourceMutationCommand(context, source_id, "memory_not_current"))
         with self.store.connect() as tx:
             job = tx.execute("SELECT job_id FROM retrieval_jobs WHERE deployment_id=? "
                              "AND owner_scope=? AND source_id=? AND operation='delete' "
@@ -308,7 +311,7 @@ class RetrievalHub:
             raise SharedContractError("retrieval cleanup job was not queued")
         cleaned = self.maintenance_service.execute_cleanup_job(job["job_id"],
                                                                worker_principal)
-        return {"source_id": result.resource_id, "state": result.state,
+        return {"source_id": source_id, "state": "tombstoned",
                 "cleanup_state": cleaned.result.state}
 
     @staticmethod

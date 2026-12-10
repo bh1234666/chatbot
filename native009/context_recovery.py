@@ -18,8 +18,8 @@ import threading
 ROOT = Path(__file__).resolve().parent
 VERSION = 'native009.context-history.v3-prefix-plan'
 PINS = {
-    'backend/domain.py': '67b3d01d235bd8188f5c6945556adba91c62c75b1a74cec92d5c999f8158ec7b',
-    'src/application/context_assembler.py': 'a11b6849c194838b39f11909fccd1cf53dabc3caf1b4301f8fadb802da6d6311',
+    'backend/domain.py': 'f82772f8192e81c7bd05bbf4ecbce6532434072b7c06d1602055431bb14add6f',
+    'src/application/context_assembler.py': '89eedf947a72f3ce55e37fa241498987b87e64061a2f1c613fc5b7d35899734b',
     'src/application/context_wire_projection.py': '63bcb274c343f6e1f8e84bca4d8c6e9a7eb7f104cd21286b952f3000e5c615b8',
 }
 
@@ -456,8 +456,9 @@ class ContextRecovery:
                         cold = self._archive_cold_batch(messages,projector,bridge)
                         if cold: manifest['cold_history_archive'] = cold
                     except Exception as exc:
-                        projector.reader.store.append_operation_event(projector.handle_id,
-                            'context_history.cold_enqueue_failed',{'error_type':type(exc).__name__})
+                        projector.reader.store.runtime_event(projector.handle_id,
+                            'context_history.cold_enqueue_failed',projector.principal.principal_id,
+                            {'error_type':type(exc).__name__,'error_code':getattr(exc,'code',None)})
             return prepared,manifest
         finally:
             current_prefix_plan.reset(token)
