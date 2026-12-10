@@ -170,6 +170,8 @@ def prepare_provider_context(messages, tools, input_budget_tokens=None, context_
     else:
         # Explicit provider/caller budgets cannot bypass the platform window.
         input_budget_tokens = min(input_budget_tokens, context_window_tokens)
+    from backend.provider_history_fill import active as fill_context, web_pair
+    fill=fill_context.get()
     units, index, source_indices = [], 0, {}
     while index < len(messages):
         message = messages[index]
@@ -187,6 +189,8 @@ def prepare_provider_context(messages, tools, input_budget_tokens=None, context_
             if [str(m.get('tool_call_id') or '') for m in unit[1:]] != ids:
                 raise ContextAssemblyFault('MODEL_PAYLOAD_PAIRING_INVALID', 'Provider payload assistant/tool batch is not exactly paired in order', details={'message_index': index, 'call_count': len(ids), 'result_count': len(unit)-1})
             index = cursor
+        elif index+1<len(messages) and web_pair(message,messages[index+1]):
+            unit.append(deepcopy(messages[index+1]));index+=2
         else:
             index += 1
         for offset, member in enumerate(unit):
@@ -200,6 +204,9 @@ def prepare_provider_context(messages, tools, input_budget_tokens=None, context_
     replay_omissions = set()
     callable_tools = (set(callable_tool_ids) if callable_tool_ids is not None else
                       {str((t.get('function') or {}).get('name')) for t in (tools or [])})
+    from .context_reserve import current_prefill_target
+    prefill=current_prefill_target.get()
+    latest_batch=next((i for i in reversed(range(len(units))) if units[i][0].get('tool_calls')),None)
     # Re-derive projections from today's source facts and today's reader ceiling.
     # A persisted decision never grants permission or supplies arbitrary text.
     if plan is not None:
@@ -207,7 +214,7 @@ def prepare_provider_context(messages, tools, input_budget_tokens=None, context_
             decision = plan.get(unit_keys[i]) or {}
             if decision.get('kind') == 'omit':
                 replay_omissions.add(i)
-            elif decision.get('kind') == 'reference':
+            elif decision.get('kind') == 'reference' and not (prefill is not None and i==latest_batch):
                 for position, expected in (decision.get('contents') or {}).items():
                     j = int(position)
                     if j < 0 or j >= len(unit): continue
@@ -253,20 +260,15 @@ def prepare_provider_context(messages, tools, input_budget_tokens=None, context_
     # Count each immutable unit once; never repeatedly serialize the transcript.
     costs = [sum(bytes_for(m)+1 for m in wire(u)) for u in units]
     wire_cost = 1+sum(costs) if units else 2
-    from .context_token_estimator import estimate_provider_input, current_request_tokenizer
-    tokenizer = current_request_tokenizer.get()
+    from .context_token_estimator import estimate_bound_input
     def input_estimate(value):
-        return estimate_provider_input(value, tools,
-            endpoint=tokenizer.endpoint if tokenizer else "",
-            model=tokenizer.model if tokenizer else "",
-            api_mode=tokenizer.api_mode if tokenizer else "chat_completions",
-            tokenizer=tokenizer, enable_verified_tokenizer=tokenizer is not None)
+        return estimate_bound_input(value, tools)
     original_estimate = input_estimate(original_wire)
     references = 0
     callable_tools = (set(callable_tool_ids) if callable_tool_ids is not None else
                       {str((t.get('function') or {}).get('name')) for t in (tools or [])})
     selected = set(range(len(units))) - (replay_omissions - required)
-    target_budget = input_budget_tokens
+    target_budget = input_budget_tokens if prefill is None else min(prefill,input_budget_tokens)
     ranges = []
     note = None
     for i in sorted(set(range(len(units))) - selected):
@@ -296,7 +298,7 @@ def prepare_provider_context(messages, tools, input_budget_tokens=None, context_
     # conservative byte bound instead; never inherit an earlier exact fit.
     estimate = input_estimate(current_wire()) if ranges else original_estimate
     # Trigger on the actual replayed provider view, not unbounded raw history.
-    if plan is not None and estimate.estimated_input_tokens > input_budget_tokens * 9 // 10:
+    if prefill is None and plan is not None and estimate.estimated_input_tokens > input_budget_tokens * 9 // 10:
         target_budget = input_budget_tokens * 3 // 4
     if estimate.estimated_input_tokens > target_budget:
         candidates = []
@@ -306,7 +308,7 @@ def prepare_provider_context(messages, tools, input_budget_tokens=None, context_
                 reread = source.get('reread')
                 # A stored pointer is not usable when this turn's permission/
                 # capability ceiling hides its reader. Keep its actual content.
-                if (i not in selected or m.get('role') != 'tool' or not isinstance(reread, dict)
+                if ((prefill is not None and i==latest_batch) or i not in selected or m.get('role') != 'tool' or not isinstance(reread, dict)
                         or reread.get('tool_id') not in callable_tools):
                     continue
                 try: value = json.loads(m.get('content') or '{}')
@@ -346,6 +348,23 @@ def prepare_provider_context(messages, tools, input_budget_tokens=None, context_
             trust='platform_authority')
         size = 1 + selected_cost + bytes_for(project_message(note)) + 1 + tool_bytes
         estimate = input_estimate(current_wire())
+    restored=()
+    if fill and not prior_compactions and len(selected)<len(units):
+        def trial(wanted):
+            nonlocal selected,note
+            old,oldnote=selected,note
+            try:
+                selected=wanted
+                if len(wanted)==len(units):note=None
+                return current_wire()
+            finally:selected,note=old,oldnote
+        restored=fill.choose(units,set(range(len(units)))-selected-replay_omissions,
+            selected,wire,trial,input_estimate,input_budget_tokens)
+        if restored:
+            selected.update(restored)
+            for i in restored:decisions.pop(unit_keys[i],None)
+            if len(selected)==len(units):note=None
+            estimate=input_estimate(current_wire());size=estimate.payload_bytes
     ranges = []
     for i in sorted(set(range(len(units))) - selected):
         if ranges and ranges[-1][1]+1 == i: ranges[-1][1] = i
@@ -396,7 +415,6 @@ def prepare_provider_context(messages, tools, input_budget_tokens=None, context_
         # assemblies can restore its provenance without changing provider JSON.
     prepared = current_wire()
     prepared_json = serialize(prepared)
-    from .context_token_estimator import estimate_provider_input
     estimate = input_estimate(prepared)
     if estimate.estimated_input_tokens > input_budget_tokens:
         raise ContextAssemblyFault('MODEL_PAYLOAD_BUDGET_EXCEEDED',
@@ -419,7 +437,7 @@ def prepare_provider_context(messages, tools, input_budget_tokens=None, context_
                 decision['contents'] = {**previous['contents'], **decision['contents']}
             plan['__pending__'][key] = decision
             plan[key] = {k:v for k,v in decision.items() if k != 'unit'}
-    return prepared, {'prefix_plan_replayed': bool(plan),
+    return prepared, {**({'authorized_history_fill_count':len(restored),**({} if fill.web else {'qq_budget_fill_count':len(restored)})} if restored else {}),'prefix_plan_replayed': bool(plan),
         'prefix_plan_new_decisions':len(decisions),'compaction_target_tokens':target_budget,
         'payload_bytes':size,'estimated_input_tokens':estimate.estimated_input_tokens,'input_budget_tokens':input_budget_tokens,
         'context_window_tokens':context_window_tokens,'token_estimator':estimate.estimator,

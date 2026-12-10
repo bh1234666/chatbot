@@ -147,6 +147,13 @@ def project_message(message: Mapping[str, Any], *, index: int = 0) -> WireMessag
         if ordered_content is not None and ordered_content != item.get('content'):
             item['content'] = ordered_content
             content_projected = True
+        # Internal prompts can share the owner's conversation after a handoff.
+        # Make their actual origin explicit in the user-role history on the wire.
+        if (native_role == 'user' and source.kind == 'conversation_history'
+                and source.source_type == 'untrusted_data'
+                and source.attribution.get('input_origin') in ('handoff', 'self')):
+            item['content'] = _boundary_content(message, source)
+            content_projected = True
     if (native_role == "assistant" and not item.get("tool_calls")
             and isinstance(item.get("content"), str)
             and source.kind in {"qq_review_feedback", "execution_recovery_feedback"}

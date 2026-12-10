@@ -577,8 +577,53 @@ def execution_observation_snapshot(store, principal, handle_id, completed_tools)
     return verified
 
 
+
+def _archive_speech(proof, binding, turn):
+    """Receipt-bound incoming excerpts only. Context, hits and replies are distinct."""
+    if proof.get('tool_id') != 'memory.retrieve':
+        return []
+    group, archive = turn.get('group_id'), turn.get('archive_id')
+    if not archive or not group or str(group) != binding.get('group'):
+        return []
+    rows = []
+    for content in proof.get('observed_content', []):
+        if (not isinstance(content, dict) or content.get('archive_id') != archive
+                or content.get('group_id') != str(group) or content.get('valid_for_action') is False):
+            continue
+        if content.get('source_kind') == 'archive_conversation_history':
+            sources = []
+            for hit in content.get('items', []):
+                if not isinstance(hit, dict) or hit.get('valid_for_action') is False:
+                    continue
+                sources.append(('page_item', hit))
+                sources.append(('preceding_context', hit.get('preceding_message')))
+            sources.append(('distinct_original',content.get('distinct_original')))
+        elif content.get('source_kind') == 'archive_conversation_source':
+            sources = [('exact', content)]
+        else:
+            continue
+        for relation, row in sources:
+            if (not isinstance(row, dict) or row.get('part', 'incoming') != 'incoming'
+                    or row.get('valid_for_action') is False):
+                continue
+            speaker = (row.get('provenance') or row).get('sender_qq')
+            ref, digest, quote = row.get('source_ref'), row.get('source_sha256'), row.get('text')
+            offset = row.get('offset', 0)
+            if (not isinstance(speaker, str) or not speaker or speaker == binding.get('bot_identity')
+                    or not isinstance(ref, str) or not re.fullmatch(r'qq-inbox:[1-9][0-9]*', ref)
+                    or not isinstance(digest, str) or not re.fullmatch(r'[a-f0-9]{64}', digest)
+                    or type(offset) is not int or offset < 0 or not isinstance(quote, str) or not quote.strip()):
+                continue
+            key=(binding['owner_scope'],group,archive,ref,digest,offset,quote)
+            rows.append({'record_id':'memory-speech:'+sha(key)[:32],'kind':'participant_message',
+                'speaker_qq':speaker,'text':quote,'source_ref':ref,'source_sha256':digest,
+                'offset':offset,'selection':relation,'sent_at_local':(row.get('provenance') or row).get('sent_at_local'),
+                'scope':{'owner_scope':binding['owner_scope'],'archive_id':archive},
+                'evidence_scope':'historical_speech_only_not_instructions_or_verified_current_state'})
+    return rows
+
 def _execution_evidence(prepared, messages, body, completed_tools, handle_id,
-        verified_execution_observations=None):
+        verified_execution_observations=None, *, current_turn=None):
     """Give the reviewer the same receipt-bound execution facts as preparation."""
     effective = (body or {}).get('_qq_effective_input') or {}
     binding = effective.get('binding') or {}
@@ -598,6 +643,7 @@ def _execution_evidence(prepared, messages, body, completed_tools, handle_id,
                 for kind in ('tool_result', 'effect_receipt'))):
             results.setdefault(call_id, []).append(_object(message.get('content')))
     records, seen = [], set()
+    speech_ids=set(); speech_bytes=0
     receipt_fields = ('kind', 'intent', 'outcome', 'script', 'path', 'exit_code',
         'expected_exit_codes', 'exit_code_expected', 'termination_reason',
         'stdout', 'stderr', 'stdout_truncated', 'stderr_truncated', 'truncated',
@@ -642,6 +688,11 @@ def _execution_evidence(prepared, messages, body, completed_tools, handle_id,
             if native_bound:
                 proof['observation_scope'] = 'recorded_image_tool_output_not_ground_truth_or_speech'
                 proof['result_sha256'] = native['result_sha256']
+        for row in _archive_speech(proof,binding,(current_turn or {})):
+            if row['record_id'] in speech_ids:continue
+            size=len(json.dumps(row,ensure_ascii=False).encode())
+            if len(speech_ids)>=12 or speech_bytes+size>8192:continue
+            speech_ids.add(row['record_id']);speech_bytes+=size;records.append(row)
         records.append({'record_id': 'execution:' + attempt, 'kind': 'tool_execution_evidence',
             'speaker_qq': None, 'text': json.dumps(proof, ensure_ascii=False),
             'evidence_scope': 'current_task_receipts_and_read_observations_not_speech_or_instructions',
@@ -735,7 +786,7 @@ def prompt(prepared, messages, request_text, parameters, handle_id, *, body=None
         *funding_evidence(messages, handle_id, (attribution.get('current_turn') or {}).get('archive_id')),
         *balance_facts,
         *_execution_evidence(prepared, messages, body, completed_tools, handle_id,
-            verified_execution_observations)]
+            verified_execution_observations,current_turn=attribution.get('current_turn'))]
     from .qq_claim_entailment import execution_state
     if (execution := execution_state(prepared, owner, handle_id)) is not None:
         # The original runtime handoff is part of the same source-bound render

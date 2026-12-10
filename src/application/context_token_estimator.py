@@ -81,6 +81,16 @@ def estimate_provider_input(messages: Sequence[Mapping[str, Any]],
         reason, revision, evidence)
 
 
+def estimate_bound_input(messages, tools):
+    """Count one candidate wire view with the tokenizer bound to this request."""
+    tokenizer = current_request_tokenizer.get()
+    return estimate_provider_input(messages, tools,
+        endpoint=tokenizer.endpoint if tokenizer else "",
+        model=tokenizer.model if tokenizer else "",
+        api_mode=tokenizer.api_mode if tokenizer else "chat_completions",
+        tokenizer=tokenizer, enable_verified_tokenizer=tokenizer is not None)
+
+
 def compare_provider_usage(estimate: InputTokenEstimate, usage: Mapping[str, Any] | None
                            ) -> dict[str, Any]:
     """Compare estimates with measurements; unknown usage remains unknown."""

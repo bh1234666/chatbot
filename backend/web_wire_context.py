@@ -25,9 +25,10 @@ def project(messages, tools, callable_ids, operation, *, calls_disabled=False):
     legend=None
     for i,m in enumerate(messages):
         src=m.get('_context_source') or {}
-        if (pet_event and m.get('role') == 'user' and src.get('kind') == 'contextual_fact'
+        if (pet_event and m.get('role') == 'user'
                 and src.get('required') is False and src.get('source_type') == 'untrusted_data'
-                and str(src.get('source_ref', '')).startswith(ref + ':context:')):
+                and ((src.get('kind') == 'contextual_fact' and str(src.get('source_ref','')).startswith(ref + ':context:'))
+                     or (src.get('kind') == 'conversation_history' and (src.get('attribution') or {}).get('input_origin') == 'user'))):
             content = compact_pet_history(m.get('content'))
             if content is not None:
                 out[i] = {**m, 'content': content}
@@ -179,7 +180,7 @@ def fold_history_menus(messages):
             if isinstance(value, str) and value.lstrip('\r\n').startswith(name + ' 回复结尾可选'):
                 current[name] = value.lstrip('\r\n')
             continue
-        if not (src and src.kind == 'contextual_fact' and not src.required
+        if not (src and src.kind in ('contextual_fact','conversation_history') and not src.required
                 and src.source_type == 'untrusted_data' and src.native_role == 'user'
                 and isinstance(m.get('content'), str) and not m.content_projected):
             continue

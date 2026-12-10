@@ -8,8 +8,15 @@ GUIDANCE = (
     '普通接话无需查询；仍无依据时才说明未知。'
 )
 
+def has_omissions(coverage):
+    # Store reports the operation window separately from its byte-budget crop.
+    # Neither measure says what is in the omitted portion.
+    return (coverage.get('has_inbound_outside_auto_history') is True or any(
+        type(n) is int and n > 0 for n in (coverage.get('omitted_older_operations'),
+                                            coverage.get('omitted_message_units_for_budget'))))
+
 def guidance(coverage,enabled_tools):
-    if not (coverage.get('has_inbound_outside_auto_history') or coverage.get('omitted_message_units_for_budget')):
+    if not has_omissions(coverage):
         return None
     if any(t.get('function',{}).get('name')=='memory.retrieve' for t in enabled_tools):
         return GUIDANCE
@@ -18,7 +25,7 @@ def guidance(coverage,enabled_tools):
 def lookup_scope(coverage, completed_tools, owner):
     """A constraint on absence claims, never proof of the contents of an archive."""
     from .qq_final_utterance import sha
-    if not owner or not (coverage.get('has_inbound_outside_auto_history') or coverage.get('omitted_message_units_for_budget')):
+    if not owner or not has_omissions(coverage):
         return None
     reads=[f for f in completed_tools if isinstance(f,dict) and f.get('owner_scope')==owner
            and (f.get('canonical_tool_id') or f.get('tool_id'))=='memory.retrieve']
@@ -55,14 +62,12 @@ def preparation_scope(coverage, completed_tools, owner, enabled_tools, *, has_so
     scope = lookup_scope(coverage, completed_tools, owner)
     if scope is None:
         return None
+    cue = guidance(coverage, enabled_tools)
+    offer_navigation = scope['memory_tool_this_turn'] in {'no_lookup_this_turn', 'no_verified_read'}
+    policy = (cue + ' ' if cue and offer_navigation else '') + SCOPE_RULE
+    if not cue:
+        policy = ('当前窗口并非完整历史。只按已给的有效来源陈述；想不起来不能断言档案里没有。'
+                  '本轮未提供记忆检索工具，不要求额外执行。')
     if has_source_catalog:
-        policy = ('本轮已供给可核对的部分原话。按原话答；自动供给不等于本轮主动检索，也不代表完整历史。'
-                  '未查到或记不起不能断言没有记录；若仅有空页或撤回结果不能据此推断历史事实。')
-    else:
-        cue = guidance(coverage, enabled_tools)
-        offer_navigation = scope['memory_tool_this_turn'] in {'no_lookup_this_turn', 'no_verified_read'}
-        policy = (cue + ' ' if cue and offer_navigation else '') + SCOPE_RULE
-        if not cue:
-            policy = ('当前窗口并非完整历史。只按已给的有效来源陈述；想不起来不能断言档案里没有。'
-                      '本轮未提供记忆检索工具，不要求额外执行。')
+        policy = '本轮自动供给了部分原话，不等于主动检索，也不代表覆盖本轮所问。' + policy
     return {'role': 'system', 'content': policy + ' ' + json.dumps(scope, separators=(',', ':'))}

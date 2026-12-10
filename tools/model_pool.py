@@ -19,7 +19,7 @@ MODEL_FIELDS = frozenset({
     'max_output_tokens', 'probe_timeout_seconds', 'normalize_json_fence',
     'context_safety_tokens', 'input_output_reserve_tokens', 'token_estimator',
     'timeout_seconds', 'stream_initial_timeout_seconds', 'transport_retry_attempts',
-    'structured_output', 'response_body_max_bytes',
+    'structured_output', 'response_body_max_bytes', 'context_reserve', 'authorized_context_cache',
 })
 REQUIRED_MODEL_FIELDS = frozenset({
     'model', 'context_window_tokens', 'provider_context_window_tokens', 'max_output_tokens',
@@ -92,6 +92,13 @@ def validate_pool(pool):
         for key in ('response_body_max_bytes', 'transport_retry_attempts'):
             if model.get(key) is not None:
                 _positive_integer(model[key], key)
+        if 'authorized_context_cache' in model and type(model['authorized_context_cache']) is not bool:
+            raise ValueError('authorized_context_cache must be a boolean')
+        if model.get('authorized_context_cache') and not model.get('context_reserve'):
+            raise ValueError('authorized_context_cache requires an explicit context reserve')
+        if 'context_reserve' in model:
+            from src.application.context_reserve import parse_context_reserve
+            parse_context_reserve(model['context_reserve'])
         if 'structured_output' in model and not isinstance(model['structured_output'], dict):
             raise ValueError('structured_output must be an object')
         if 'normalize_json_fence' in model and type(model['normalize_json_fence']) is not bool:

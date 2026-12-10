@@ -126,9 +126,14 @@ def _render(self, row, owner_scope, bounded, admitted_partial, receipt, observat
     from .domain import digest
     messages, chronological = [], []
     contains_qq = False
+    web_origin = None
     try:
         checkpoint = json.loads(row["checkpoint_json"] or "{}")
         prior_body = checkpoint.get("body") if isinstance(checkpoint, dict) else {}
+        if (row['kind'] != 'qq.inbound' and isinstance(prior_body, dict)
+                and prior_body.get('channel') == 'web-local-agent'):
+            source = prior_body.get('pet_turn', 'user')
+            web_origin = source if source in ('owner', 'self', 'handoff', 'user') else None
         result = json.loads(row["result_json"] or "{}")
         user_text = prior_body.get("message") if isinstance(prior_body, dict) else None
         qq_payload = None
@@ -231,4 +236,4 @@ def _render(self, row, owner_scope, bounded, admitted_partial, receipt, observat
     # Only immutable roles/content and ordering timestamps leave this cache.
     return (contains_qq, tuple(tuple(message.items()) for message in messages),
             tuple((stamp, tuple(tuple(message.items()) for message in group))
-                  for stamp, _, group in chronological))
+                  for stamp, _, group in chronological), web_origin)

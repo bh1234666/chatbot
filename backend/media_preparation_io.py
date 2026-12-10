@@ -26,9 +26,19 @@ def current_media_io():
 
 
 @contextmanager
-def open_media_request(request, *, timeout):
+def open_media_request(request, *, timeout, model_completion=False):
     owner = current_media_io()
     if owner is None:
+        if model_completion:
+            from threading import Event
+            from .model_http_transport import ModelHTTPTransport
+            transport = ModelHTTPTransport(Event())
+            try:
+                with transport.open(request, timeout=timeout) as response:
+                    yield response
+            finally:
+                transport.stop_control_monitor()
+            return
         with urllib.request.urlopen(request, timeout=timeout) as response:
             yield response
         return

@@ -1807,7 +1807,7 @@ class Store:
                              exclude_handle_id: str, limit: int = 24, *,
                              byte_budget: int | None = None,
                              coverage: dict[str, Any] | None = None,
-                             require_qq: bool = False) -> list[dict[str, str]]:
+                             require_qq: bool = False, bind_web_history: bool = False) -> list[dict]:
         """Return committed owner-scoped responses, preserving task outcome."""
         minimum = max(1, min(int(limit), 1024))
         step = max(4, minimum // 3)
@@ -1996,13 +1996,20 @@ class Store:
         chronological = []
         contains_qq = False
         for row in rows:
-            row_qq, row_messages, row_groups = render_cache.render(
+            row_qq, row_messages, row_groups, web_origin = render_cache.render(
                 row, text_policy, principal.owner_scope, history_scope is not None,
                 row['handle_id'] in admitted_partials, deliveries.get(row['handle_id']),
                 historical_observations.get(row['handle_id'], {}),
                 patrol_image_observations.get(row['handle_id'], []))
             contains_qq = contains_qq or row_qq
-            messages.extend(dict(message) for message in row_messages)
+            for entry in row_messages:
+                message = dict(entry)
+                if bind_web_history and web_origin and not row_qq:
+                    role = message['role']
+                    message = sourced_message(message, kind='conversation_history', required=False,
+                        source_ref='operation:'+row['handle_id']+':history:'+role,
+                        trust='untrusted_data', attribution={'input_origin':web_origin})
+                messages.append(message)
             for stamp, group in row_groups:
                 chronological.append((stamp, len(chronological), [dict(message) for message in group]))
         for emission in progress_history:
@@ -2448,7 +2455,8 @@ class Store:
                 principal, str(body.get("conversation_id") or ""), handle_id,
                 limit=1024 if body.get("channel") == "qq" else 24,
                 byte_budget=effective_history_budget,
-                coverage=history_coverage, require_qq=body.get('channel') == 'qq')
+                coverage=history_coverage, require_qq=body.get('channel') == 'qq',
+                bind_web_history=body.get('channel') == 'web-local-agent')
         history_scope = history_coverage.get('input_scope')
         history_sha256 = digest(json.dumps(history, ensure_ascii=False, separators=(",", ":")))
         if existing:
@@ -5279,9 +5287,9 @@ class ModelAdapter:
                                                not 1 <= response_body_limit <= 2**63 - 1):
             raise DomainFault(503, 'MODEL_RESPONSE_LIMIT_INVALID', 'configuration',
                               'response_body_max_bytes must be a positive integer')
-        key_name = self.config.get("api_key_env", "AFV2_MODEL_API_KEY")
-        api_key = os.getenv(key_name, "")
-        url = self.config["base_url"].rstrip("/") + "/chat/completions"
+        from .model_http_transport import CompletionRoute
+        route = CompletionRoute(self.config)
+        url = route.url
         configured_context_tokens, provider_context_limit, context_window_tokens = (
             self._context_window_view())
         request_options = self._provider_request_options(options)
@@ -5340,7 +5348,54 @@ class ModelAdapter:
         # Budget the exact protocol representation, including wire-name sizes.
         # Callable canonical ids are passed as policy facts, not guessed from
         # transformed provider identifiers by the Context owner.
-        provider_messages, payload_view = self._prepare_provider_messages(
+        from src.application.context_reserve import parse_context_reserve, current_prefill_target, schema_charge
+        try:
+            reserve=parse_context_reserve(self.config.get('context_reserve'))
+        except ValueError as exc:
+            raise DomainFault(503,'MODEL_CONTEXT_CONFIG_INVALID','configuration',str(exc)) from exc
+        prefill=None
+        if reserve is not None:
+            schema_tokens=schema_charge(request_options)
+            prefill,input_budget_tokens=reserve.admission(context_window_tokens,max_output_tokens,
+                output_reserve_tokens,context_safety_tokens,schema_tokens)
+            if input_budget_tokens<1:
+                raise DomainFault(409,'MODEL_PAYLOAD_BUDGET_EXCEEDED','context','Response schema exhausts input budget')
+        context = audit_context or {}
+        # A trusted local broker can replace its disposable socket/credential
+        # with an opaque upstream profile. Only its successful response can
+        # confirm that prediction. Direct providers have no such contract.
+        brokered = 'prefix_route_hint' in self.config
+        route_hint = self.config.get('prefix_route_hint')
+        prefix_endpoint = (url, self.transport_identity(), route.credential_digest)
+        if brokered:
+            prefix_endpoint = (('broker-profile-v1', route_hint) if isinstance(route_hint, str)
+                and re.fullmatch('[a-f0-9]{64}', route_hint) and route.authenticated
+                and urllib.parse.urlsplit(url).hostname == '127.0.0.1' else None)
+        from .provider_history_fill import Call as HistoryFill, active as fill_context, baseline_only, dispatch_ticket
+        if baseline_only.get() and brokered:prefix_endpoint=None
+        from .tool_result_reader import document_delivery_projector
+        owner=document_delivery_projector.get()
+        fill=None
+        if (reserve and self.config.get('authorized_context_cache') is True and prefix_endpoint is not None and not baseline_only.get()
+                and (not brokered or self.config.get('prefix_dispatch_version')==1)
+                and ((context.get('channel')=='qq' and context.get('stage')=='content_preparation')
+                     or (context.get('channel')=='web-local-agent' and context.get('stage') in ('content_preparation','runtime_execution')))
+                and owner and owner.handle_id==context.get('operation_id')
+                and owner.principal.owner_scope==context.get('owner_scope') and context.get('conversation_id')):
+            fill=HistoryFill(owner,context,self._prefix_matcher,prefix_endpoint,self.config['model'],
+                provider_tools,request_options,min(65536,(context_window_tokens-output_reserve_tokens-context_safety_tokens)//4))
+            if fill.scope is None:fill=None
+            else:
+                fill.output_preserving_cap=min(input_budget_tokens,context_window_tokens-max_output_tokens-context_safety_tokens-schema_tokens)
+                context=fill.context
+                provider_messages=fill.filter_sources(provider_messages)
+        def prepare_wire(*args,**kwargs):
+            fill_token=fill_context.set(fill)
+            token=current_prefill_target.set(prefill)
+            try:return self._prepare_provider_messages(*args,**kwargs)
+            finally:
+                current_prefill_target.reset(token);fill_context.reset(fill_token)
+        provider_messages, payload_view = prepare_wire(
             provider_messages, provider_tools, input_budget_tokens=input_budget_tokens,
             context_window_tokens=context_window_tokens,
             callable_tool_ids=callable_tool_ids)
@@ -5359,7 +5414,7 @@ class ModelAdapter:
                     break
                 fact_message = {"role": "system", "content": json.dumps(report, ensure_ascii=False)}
                 try:
-                    prepared, next_payload_view = self._prepare_provider_messages(
+                    prepared, next_payload_view = prepare_wire(
                         [*base_messages, fact_message], provider_tools,
                         input_budget_tokens=input_budget_tokens, context_window_tokens=context_window_tokens,
                         callable_tool_ids=callable_tool_ids)
@@ -5377,40 +5432,19 @@ class ModelAdapter:
                     break
                 base_messages = retained
             else:
-                provider_messages, payload_view = self._prepare_provider_messages(
+                provider_messages, payload_view = prepare_wire(
                     base_messages, provider_tools, input_budget_tokens=input_budget_tokens,
                     context_window_tokens=context_window_tokens,
                     callable_tool_ids=callable_tool_ids)
             _, delivery_observations = delivery_projector(provider_messages)
-        context = audit_context or {}
-        prefix_key = None
-        if (context.get('stage') == 'runtime_execution' and context.get('channel') == 'web-local-agent'
-                and context.get('owner_scope') and context.get('conversation_id')):
-            from .prompt_metrics import fingerprint
-            prefix_key = (url, self.config['model'], context['owner_scope'], context['conversation_id'],
-                          fingerprint(provider_tools), fingerprint({k: v for k, v in request_options.items() if k != "tool_choice"}))
-            from .web_wire_context import fold_history_menus
-            original_messages = provider_messages
-            provider_messages, folded = fold_history_menus(original_messages)
-            provider_messages, prefix_blocks, matched = self._prefix_matcher.arrange(provider_messages, prefix_key)
-            if folded or matched['moved_blocks']:
-                from src.application.context_token_estimator import estimate_provider_input
-                estimate = estimate_provider_input(provider_messages, provider_tools)
-                if (estimate.estimator == payload_view['token_estimator']
-                        and estimate.estimated_input_tokens <= input_budget_tokens):
-                    payload_view.update(folded_history_menus=folded, payload_bytes=estimate.payload_bytes,
-                        estimated_input_tokens=estimate.estimated_input_tokens,
-                        token_estimate=estimate.manifest(), token_estimator=estimate.estimator,
-                        payload_sha256=hashlib.sha256(json.dumps(provider_messages, ensure_ascii=False,
-                            separators=(',', ':')).encode('utf-8')).hexdigest())
-                else:
-                    provider_messages, prefix_blocks, matched = self._prefix_matcher.arrange(
-                        original_messages, prefix_key, allow_moves=False)
-            payload_view['history_prefix_match'] = matched
+        provider_messages, prefix_witness = self._prefix_matcher.finalize(
+            provider_messages, provider_tools, payload_view, input_budget_tokens,
+            endpoint=prefix_endpoint,
+            model=self.config['model'], options=request_options, context=context)
         # The retained wire input, rather than a stage quota, determines how
         # much output can fit. Keep the existing conservative input estimator.
         remaining_output_tokens = (context_window_tokens - context_safety_tokens
-                                   - int(payload_view["estimated_input_tokens"]))
+                                   - int(payload_view["estimated_input_tokens"])-(schema_tokens if reserve is not None else 0))
         if remaining_output_tokens < 1:
             raise DomainFault(503, "MODEL_CONTEXT_CONFIG_INVALID", "configuration",
                               "Prepared model input leaves no output capacity")
@@ -5434,26 +5468,26 @@ class ModelAdapter:
         cache_checkpoint_fields = getattr(self, "_provider_cache_checkpoint_fields", None)
         if callable(cache_checkpoint_fields):
             request_body.update(cache_checkpoint_fields(messages, request_body, audit_context))
-        # Compact deterministic JSON reduces transport/input tokens without
-        # changing semantics and keeps equivalent requests byte-identical.
-        payload = json.dumps(request_body, ensure_ascii=False,
-                             sort_keys=False, separators=(",", ":")).encode("utf-8")
-        headers = {"Content-Type": "application/json"}
-        if api_key:
-            headers["Authorization"] = f"Bearer {api_key}"
         model_request_id = "model-request-" + str(uuid.uuid4())
-        headers["X-AFV2-Model-Request-Id"] = model_request_id
-        context = audit_context or {}
+        headers = route.headers(model_request_id, context)
         from .prompt_metrics import request_observation, completed_observation
         prompt_observation = request_observation(request_body, context, model_request_id, endpoint=url)
         payload_view['prompt_observation'] = prompt_observation
-        for header, key in (("X-AFV2-Conversation-Id", "conversation_id"),
-                            ("X-AFV2-Operation-Id", "operation_id"),
-                            ("X-AFV2-Iteration", "iteration")):
-            value = context.get(key)
-            if value is not None:
-                headers[header] = str(value)[:200]
-        request = urllib.request.Request(url, data=payload, headers=headers, method="POST")
+        def serialize_request():
+            if reserve is not None:
+                from src.application.context_token_estimator import estimate_bound_input
+                estimate=estimate_bound_input(request_body['messages'],request_body.get('tools'))
+                final_input=estimate.estimated_input_tokens+schema_charge(request_body)
+                limit=input_budget_tokens+schema_tokens
+                output=request_body.get('max_tokens')
+                if (type(output)!=int or output<1 or final_input>limit or
+                        final_input+output+context_safety_tokens>context_window_tokens):
+                    raise DomainFault(409,'MODEL_PAYLOAD_BUDGET_EXCEEDED','context',
+                        'Final provider request exceeds the configured input or context budget')
+                payload_view['context_reserve']={'prefill_messages_tools_tokens':prefill,
+                    'final_input_budget_tokens':limit,'final_input_estimate':final_input}
+            return route.request(request_body,headers)
+        request = serialize_request()
         balance_token = (self.balance_guard.admit(self.config,
             probe=context.get('stage') == 'readiness_probe') if self.balance_guard else None)
         handle_id = str(context.get("operation_id") or "")
@@ -5553,7 +5587,15 @@ class ModelAdapter:
             try:
                 initial_options = ({'initial_timeout': initial_stream_timeout}
                                    if initial_stream_timeout is not None else {})
-                with transport.open(request, timeout=attempt_timeout, **initial_options) as response:
+                rows=[]
+                if fill and fill.sent_rows:
+                    rows=fill.outbound(request_body['messages'])
+                    if rows and not fill.current(rows):
+                        clear_provider_canceler()
+                        raise DomainFault(409,'MEMORY_SOURCE_REVOKED','context','History or provider witness expired before dispatch')
+                from contextlib import nullcontext
+                guard=dispatch_ticket(fill,rows,request,route_hint,cancel_event) if rows and brokered else nullcontext()
+                with guard, transport.open(request, timeout=attempt_timeout, **initial_options) as response:
                     with response_lock:
                         active_response[0] = response
                     if cancel_event.is_set():
@@ -5563,6 +5605,7 @@ class ModelAdapter:
                         raise canceled_fault()
                     transport.check_deadline()
                     proxy_request_id = response.headers.get("X-AFV2-Proxy-Request-Id")
+                    actual_route = response.headers.get('X-009-Authorized-Prefix-Route') if brokered else None
                 with response_lock:
                     active_response[0] = None
                 message = self._restore_provider_message(decoded["choices"][0]["message"], reverse)
@@ -5588,17 +5631,22 @@ class ModelAdapter:
                     payload_view['output_structure'] = {'kind': inspection.kind,
                         'diagnostic': inspection.diagnostic,
                         'business_validation_required': True}
-                from src.application.context_token_estimator import estimate_provider_input, compare_provider_usage
+                from src.application.context_token_estimator import InputTokenEstimate, compare_provider_usage
                 payload_view['token_estimate_comparison'] = compare_provider_usage(
-                    estimate_provider_input(provider_messages, provider_tools), usage)
+                    InputTokenEstimate(**payload_view['token_estimate']), usage)
                 payload_view['prompt_observation'] = completed_observation(prompt_observation, usage,
                     latency_ms=int((time.monotonic() - request_started) * 1000), transport_attempts=attempt)
                 transport.check_deadline()
                 clear_provider_canceler()
                 if balance_token is not None:
                     self.balance_guard.succeeded(balance_token)
-                if prefix_key is not None:
-                    self._prefix_matcher.confirm(prefix_key, prefix_blocks)
+                if brokered:
+                    payload_view['history_prefix_match']['route_verification'] = (
+                        'unbound' if prefix_endpoint is None else 'missing' if not actual_route else
+                        'matched' if route_hint == actual_route else 'changed')
+                if prefix_witness is not None and (not brokered or route_hint == actual_route):
+                    self._prefix_matcher.confirm(*prefix_witness)
+                    if fill and rows:self._prefix_matcher.accepted(fill.key,fill.binding,rows)
                 return {"content": content, "tool_calls": tool_calls,
                         "finish_reason": decoded["choices"][0].get("finish_reason"),
                         "reasoning_content": message.get("reasoning_content"),
@@ -5620,18 +5668,33 @@ class ModelAdapter:
             except urllib.error.HTTPError as exc:
                 if cancel_event.is_set():
                     raise canceled_fault() from None
+                if brokered and rows and exc.code==412:
+                    reason=exc.headers.get('X-009-Dispatch-Denied') if exc.headers else None
+                    clear_provider_canceler()
+                    exc.close()
+                    if reason!='route' or not fill.current(rows):
+                        raise DomainFault(409,'MEMORY_SOURCE_REVOKED','context','History unavailable at upstream dispatch') from None
+                    left=request_deadline-time.monotonic()
+                    if left<=0:raise DomainFault(503,'MODEL_TIMEOUT','dependency','Model deadline reached')
+                    token=baseline_only.set(True)
+                    try:return self.complete(messages,tools,audit_context,timeout_seconds=left,options=options)
+                    finally:baseline_only.reset(token)
                 retryable = exc.code in {408, 409, 429, 500, 502, 503, 504}
                 provider_error = self._redacted_provider_http_error(exc)
                 if (output_format is not None and request_body.get('response_format', {}).get('type') == 'json_schema'
                         and strict_format_rejected(exc.code, {'error': provider_error})):
                     rejected_formats.add(output_format['capability_key'])
                     self._rejected_output_formats = rejected_formats
+                    # The rejected format and the accepted retry are different cache scopes.
+                    prefix_witness = None
+                    if fill and fill.outbound(request_body['messages']):
+                        clear_provider_canceler()
+                        raise DomainFault(409,'MODEL_CONTEXT_REBUILD_REQUIRED','context','Provider format changed before retry')
                     request_body['response_format'] = {'type': 'json_object'}
                     payload_view['output_contract'].update(mode='json_object', reason='explicit_format_rejection')
                     prompt_observation = request_observation(request_body, context, model_request_id, endpoint=url)
                     payload_view['prompt_observation'] = prompt_observation
-                    request = urllib.request.Request(url, data=json.dumps(request_body,
-                        ensure_ascii=False, separators=(',', ':')).encode('utf-8'), headers=headers, method='POST')
+                    request = serialize_request()
                     continue
                 from .model_balance import confirmed, fault as balance_fault
                 if confirmed(exc.code, provider_error):
@@ -5670,8 +5733,7 @@ class ModelAdapter:
                 # Retry the same model configuration. Disabling thinking here
                 # changes reply quality and produces an assistant turn without
                 # the reasoning state required by the next enabled request.
-                request = urllib.request.Request(url, data=json.dumps(request_body,
-                    ensure_ascii=False, separators=(",", ":")).encode('utf-8'), headers=headers, method='POST')
+                request = serialize_request()
                 if cancel_event.wait(min(2.0, 0.25 * (2 ** min(timeout_recoveries - 1, 3)))):
                     raise canceled_fault()
                 continue
@@ -6750,18 +6812,6 @@ class Runtime:
         clean = adapter.render_final(rewritten, {"events": []}, "", None) if adapter is not None else rewritten
         return (rewritten if clean == rewritten else fallback), response
 
-    @staticmethod
-    def _qq_recall_without_evidence(body: dict[str, Any], history: list[dict[str, Any]]) -> bool:
-        message = str(body.get("message") or "")
-        recall = bool(re.search(r"(?:来着|还记得|记不记得|之前|上次|昨天|刚才)", message))
-        same_archive_turns = any(isinstance(item, dict) and item.get("role") == "user"
-                                 for item in history)
-        durable = bool(str(body.get("archive_memory") or "").strip())
-        background = bool(body.get("background_group_context"))
-        recent = any(isinstance(item, dict) and str(item.get("message") or "").strip()
-                     for item in body.get("archive_recent_turns") or [])
-        return recall and not (same_archive_turns or durable or background or recent)
-
     def __init__(self, store: Store, model: ModelAdapter, dispatcher=None,
                  default_personas: dict[str, Any] | None = None, persona_resolver=None,
                  prompt_port=None, interrupt_service=None, memory_resolver=None,
@@ -6769,6 +6819,8 @@ class Runtime:
                  provider_identity_resolver=None):
         self.store = store
         self.model = model
+        if isinstance(model, ModelAdapter) and isinstance(store, Store):
+            model._prefix_matcher.bind_archive(store.db_path)
         if callable(getattr(model, 'bind_balance_store', None)):
             model.bind_balance_store(store)
         self.dispatcher = dispatcher
@@ -8888,13 +8940,43 @@ class Runtime:
         return uncertain
 
     @staticmethod
+    def _recovered_result_slot(messages: list[dict[str, Any]], call_id: str) -> tuple[int, bool]:
+        batches = [(i, [c.get('id') for c in m.get('tool_calls') or []])
+                   for i,m in enumerate(messages) if m.get('role') == 'assistant'
+                   and any(c.get('id') == call_id for c in m.get('tool_calls') or [])]
+        def unproven():
+            raise DomainFault(409, 'MODEL_TOOL_BATCH_RECOVERY_UNPROVEN', 'recovery',
+                              'No unique ordered tool-result slot for the recovered call')
+        if not call_id or len(batches) != 1:
+            unproven()
+        start, ids = batches[0]
+        if not all(isinstance(i,str) and i for i in ids) or len(set(ids)) != len(ids):
+            unproven()
+        end = start + 1
+        while end < len(messages) and messages[end].get('role') == 'tool':
+            end += 1
+        received = [m.get('tool_call_id') for m in messages[start+1:end]]
+        if received != ids[:len(received)] or any(
+                m.get('role') == 'tool' and m.get('tool_call_id') in ids
+                for i,m in enumerate(messages) if not start < i < end):
+            unproven()
+        slot = ids.index(call_id)
+        if slot < len(received):
+            return start+1+slot, True
+        elif slot == len(received) and all(m.get('role') == 'system' for m in messages[end:]):
+            # A durable result belongs to this proposal, before any trailing
+            # runtime guidance. Never put a receipt on the far side of a turn.
+            return end, False
+        unproven()
+
+    @staticmethod
     def _replace_or_append_tool_message(messages: list[dict[str, Any]], call_id: str,
                                         content: str) -> None:
-        for message in reversed(messages):
-            if message.get("role") == "tool" and message.get("tool_call_id") == call_id:
-                message["content"] = content
-                return
-        messages.append({"role": "tool", "tool_call_id": call_id, "content": content})
+        index, exists = Runtime._recovered_result_slot(messages, call_id)
+        if exists:
+            messages[index]['content'] = content
+        else:
+            messages.insert(index, {"role":"tool","tool_call_id":call_id,"content":content})
 
     @staticmethod
     def _insert_runtime_guidance(messages: list[dict[str, Any]], message: dict[str, Any]) -> None:
@@ -9801,23 +9883,12 @@ class Runtime:
                 if channel == "qq":
                     identity_facts = self._qq_identity_facts(
                         body, context_manifest.get("conversation_messages") or [])
-                    recall_without_evidence = self._qq_recall_without_evidence(
-                        body, context_manifest.get("conversation_messages") or [])
                     messages.append({"role": "system", "content": json.dumps({
                         "current_group_identity_guard": {
                             "qq_id_is_identity": True,
                             "visible_name_is_not_gender_evidence": True,
                             "participant_identity_facts": identity_facts,
                             "required_wording": "Use a participant's visible name or neutral wording instead of 他/她 unless that exact participant has explicit_self_statement gender evidence here."
-                        },
-                        "current_recall_evidence": {
-                            "same_archive_candidate_available": not recall_without_evidence,
-                            "required_behavior_when_false": (
-                                "No earlier same-Archive recall evidence was found. Temporal words alone "
-                                "do not mean this question requires a past conversation. Use facts supplied "
-                                "in the current message, general knowledge and successful tool results to "
-                                "answer what can be answered. Ask for a clue only when the requested answer "
-                                "depends on an unresolved past reference; do not invent that reference.")
                         }
                     }, ensure_ascii=False)})
                 messages.extend(client_tail)
@@ -9968,6 +10039,8 @@ class Runtime:
             if pending_tool_call:
                 if self._stopping.is_set() or not self._operation_allows_dispatch(principal, handle_id, activation_epoch):
                     return
+                self._align_recovered_assistant_call(messages, pending_tool_call)
+                self._recovered_result_slot(messages, pending_tool_call.get("id", ""))
                 budget_graph = None
                 budget_calls = (recovered or {}).get('budget_pending_calls')
                 budget_graph_port = getattr(self._execution_policy(handle_id), 'graph_evidence', None)
@@ -9995,7 +10068,6 @@ class Runtime:
                         break
                 if not replaced_fact:
                     completed_tools.append(new_fact)
-                self._align_recovered_assistant_call(messages, pending_tool_call)
                 self._replace_or_append_tool_message(
                     messages, pending_tool_call.get("id", ""),
                     self.store.compact_tool_exchange(handle_id, principal, pending_tool_call, tool_result,
@@ -11204,6 +11276,8 @@ class Runtime:
                             {"conversation_id": body.get("conversation_id"), "operation_id": handle_id, "channel": channel,
                              "owner_scope": principal.owner_scope,
                              "group_id": (body.get('envelope') or {}).get('group'),
+                             'archive_id': (body.get('envelope') or {}).get('archive_id'),
+                             'account_id': body.get('local_account_id'),
                              "iteration": iteration,
                              'stage': 'content_preparation' if channel == 'qq' else 'runtime_execution',
                              **({'memory_consideration': True} if memory_consideration else {})},

@@ -4,7 +4,10 @@ No worker, retry, registry, or task state lives here. The caller's existing
 provider canceler signals this transport and unregisters only after it exits.
 """
 import http.client
+import hashlib
 import io
+import json
+import os
 import socket
 import errno
 import ssl
@@ -12,6 +15,35 @@ import select
 import threading
 import time
 import urllib.request
+
+
+class CompletionRoute:
+    """One credential/URL snapshot and wire encoder for native model requests."""
+    def __init__(self, config):
+        self.url = config['base_url'].rstrip('/') + '/chat/completions'
+        self._key = os.getenv(config.get('api_key_env', 'AFV2_MODEL_API_KEY'), '')
+
+    @property
+    def credential_digest(self):
+        return hashlib.sha256(self._key.encode()).hexdigest()
+
+    @property
+    def authenticated(self):
+        return bool(self._key)
+
+    def headers(self, request_id, context):
+        headers = {'Content-Type':'application/json', 'X-AFV2-Model-Request-Id':request_id}
+        if self._key:
+            headers['Authorization'] = 'Bearer ' + self._key
+        for header, key in (('X-AFV2-Conversation-Id','conversation_id'),
+                            ('X-AFV2-Operation-Id','operation_id'), ('X-AFV2-Iteration','iteration')):
+            if context.get(key) is not None:
+                headers[header] = str(context[key])[:200]
+        return headers
+
+    def request(self, body, headers):
+        payload = json.dumps(body, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+        return urllib.request.Request(self.url, data=payload, headers=headers, method='POST')
 
 
 class ModelResponseTooLarge(Exception):

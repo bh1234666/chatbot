@@ -127,7 +127,8 @@ class PlanStore:
                     or any(m.get('role') != 'tool' for m in unit[1:])):
                 PlanStore._invalid()
         elif len(unit) != 1:
-            PlanStore._invalid()
+            from backend.provider_history_fill import web_pair
+            if len(unit)!=2 or not web_pair(*unit):PlanStore._invalid()
         try:
             return canonical(unit)
         except (TypeError, ValueError, OverflowError):

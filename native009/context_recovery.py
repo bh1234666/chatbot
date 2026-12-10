@@ -18,9 +18,12 @@ import threading
 ROOT = Path(__file__).resolve().parent
 VERSION = 'native009.context-history.v3-prefix-plan'
 PINS = {
-    'backend/domain.py': 'f82772f8192e81c7bd05bbf4ecbce6532434072b7c06d1602055431bb14add6f',
-    'src/application/context_assembler.py': '89eedf947a72f3ce55e37fa241498987b87e64061a2f1c613fc5b7d35899734b',
-    'src/application/context_wire_projection.py': '63bcb274c343f6e1f8e84bca4d8c6e9a7eb7f104cd21286b952f3000e5c615b8',
+    'backend/domain.py': 'c157fc9c434778709fc879e9b1b681c911371199499605686b1bf39722aeffe4',
+    'src/application/context_reserve.py': '5347477074323a02342436e37481946a40ee4ec40ed9e8b3d6dc7c43144a1794',
+    'backend/provider_prefix_match.py': 'a849354deee6f9209477d754ec08844850c7977d8bc5acf0ac4d96f8e2f9757f',
+    'backend/provider_history_fill.py': 'bdf714f3ae4cf67ca99751dc380a8e81e6c7cbb4ff4a3bd226ca70bba06bb58a',
+    'src/application/context_assembler.py': '0c5ee1d7f4f1d765502090f8ce7cd9abf86ab7ac0842bb4373b5a47dae2016f2',
+    'src/application/context_wire_projection.py': '4e624e5b18dd2115751f16b7fb5e3eaeb763342eea5b1dff8f6ff00ea8607567',
 }
 
 
@@ -206,12 +209,15 @@ class ContextRecovery:
 
     @staticmethod
     def _units(messages):
+        from backend.provider_history_fill import web_pair
         units, cursor = [], 0
         while cursor < len(messages):
             start = cursor; cursor += 1
             if messages[start].get('role') == 'assistant' and messages[start].get('tool_calls'):
                 while cursor < len(messages) and messages[cursor].get('role') == 'tool':
                     cursor += 1
+            elif cursor<len(messages) and web_pair(messages[start],messages[cursor]):
+                cursor+=1
             units.append(messages[start:cursor])
         return units
 

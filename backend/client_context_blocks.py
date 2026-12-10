@@ -3,7 +3,7 @@ from src.application.context_sources import sourced_message
 
 # Order and placement are protocol properties, never supplied by the client.
 PREFIX = ('persona', 'profile', 'format', 'address', 'reply_rules', 'image_menu', 'action_menu')
-TAIL = ('behavior', 'reply_style', 'recent', 'workspace', 'memory', 'screen', 'plugin', 'attachment', 'receipt')
+TAIL = ('behavior', 'reply_style', 'recent', 'workspace', 'memory', 'screen', 'plugin_catalog', 'plugin', 'attachment', 'receipt')
 
 def project(rows, handle):
     if rows is None:
