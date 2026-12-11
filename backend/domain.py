@@ -5440,7 +5440,9 @@ class ModelAdapter:
         provider_messages, prefix_witness = self._prefix_matcher.finalize(
             provider_messages, provider_tools, payload_view, input_budget_tokens,
             endpoint=prefix_endpoint,
-            model=self.config['model'], options=request_options, context=context)
+            model=self.config['model'], options=request_options, context=context,
+            prefix_added=fill.is_addition if fill is not None else None,
+            readable_tools=callable_tool_ids)
         # The retained wire input, rather than a stage quota, determines how
         # much output can fit. Keep the existing conservative input estimator.
         remaining_output_tokens = (context_window_tokens - context_safety_tokens
@@ -11271,6 +11273,9 @@ class Runtime:
                                      '先处理今天需要兑现的交流动作：结合原句的主体、肯否和条件，以及后来是否取消、提前履行。确属今天应说的，列为内容点再自然接话。'
                                      '未到期、已办、已取消或仅是别人的安排不要催。不得据此启动工具任务。'},
                                     {'role':'user','content':json.dumps({'message_time_local':clock,'open_self_quotes':quotes},ensure_ascii=False)}]
+                            if channel == 'qq':
+                                from src.application.context_assembler import anchor_tool_availability
+                                preparation_input = anchor_tool_availability(preparation_input, handle_id)
                             response = self._model_complete(
                             preparation_input, available_tools,
                             {"conversation_id": body.get("conversation_id"), "operation_id": handle_id, "channel": channel,

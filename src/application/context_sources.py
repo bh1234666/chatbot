@@ -63,7 +63,10 @@ class SourceEnvelope:
         return result
 
     def manifest(self) -> dict[str, Any]:
-        return self.marker()
+        manifest = self.marker()
+        # Candidate tool bytes belong to the request assembler, not to diagnostics.
+        manifest.pop("withdrawn_prefix_bytes", None)
+        return manifest
 
 
 def sourced_message(message: Mapping[str, Any], *, kind: str,

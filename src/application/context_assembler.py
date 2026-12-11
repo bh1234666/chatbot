@@ -93,7 +93,7 @@ class ContextAssemblyFault(Exception):
 
 _TOOL_RESULT_CONTROL_FIELDS = (
     'status', 'side_effect_state', 'receipts', 'error', 'repair', 'suspend',
-    'outcome', 'termination_reason', 'throttle_reason',
+    'outcome', 'termination_reason', 'throttle_reason', 'prepared_evidence',
 )
 
 
@@ -115,6 +115,45 @@ def _referenced_tool_result(value, reread, source):
     reduced.update(complete_result=deepcopy(reread), content_trust=source.source_type,
                    content_referenced=True)
     return reduced
+
+
+def _tool_blocks(unit):
+    """Individually address each paired call without replicating assistant state.
+
+    A block is for planning/storage only. The provider still sees the original
+    assistant envelope followed by results in the original batch order.
+    """
+    calls = unit[0].get('tool_calls') if unit[0].get('role') == 'assistant' else None
+    for position, (call, result) in enumerate(zip(calls or (), unit[1:]), 1):
+        original = {'schema': 'tool-call-context.v1', 'call': call, 'result': result}
+        yield position, hashlib.sha256(_canonical(original).encode('utf-8')).hexdigest(), original
+
+
+def anchor_tool_availability(messages, handle_id):
+    """Move only this operation's current tool policy ahead of its tool transcript."""
+    availability_ref = 'operation:' + handle_id + ':tool-availability'
+    current_tools_ref = 'operation:' + handle_id + ':tool:'
+    anchor = availability = None
+    for index, message in enumerate(messages):
+        source = source_from_message(message)
+        if (message.get('role') == 'system' and source.kind == 'tool_availability'
+                and source.source_ref == availability_ref and source.is_authority):
+            if availability is not None:
+                return messages
+            availability = index
+        if (message.get('role') == 'tool' and source.kind in ('tool_result', 'effect_receipt', 'source_revocation')
+                and source.source_ref == current_tools_ref + str(message.get('tool_call_id') or '')
+                and index and anchor is None):
+            previous = messages[index - 1]
+            if previous.get('role') == 'assistant' and previous.get('tool_calls'):
+                anchor = index - 1
+    if availability is None or anchor is None or availability <= anchor:
+        return messages
+    if any(not (m.get('role') == 'tool' or m.get('role') == 'assistant' and m.get('tool_calls'))
+           for m in messages[anchor:availability]):
+        return messages  # Never move across a new user input or repair/policy block.
+    return [*messages[:anchor], messages[availability], *messages[anchor:availability],
+            *messages[availability + 1:]]
 
 
 def bind_tool_context_sources(messages, completed_tools, handle_id):
@@ -200,6 +239,8 @@ def prepare_provider_context(messages, tools, input_budget_tokens=None, context_
     originals = deepcopy(units)
     unit_keys = [hashlib.sha256(_canonical(unit).encode('utf-8')).hexdigest() for unit in units]
     plan = current_prefix_plan.get()
+    call_blocks = {(i, j): (key, block) for i, unit in enumerate(originals)
+                    for j, key, block in _tool_blocks(unit) } if plan is not None else {}
     decisions = {}
     replay_omissions = set()
     callable_tools = (set(callable_tool_ids) if callable_tool_ids is not None else
@@ -214,11 +255,15 @@ def prepare_provider_context(messages, tools, input_budget_tokens=None, context_
             decision = plan.get(unit_keys[i]) or {}
             if decision.get('kind') == 'omit':
                 replay_omissions.add(i)
-            elif decision.get('kind') == 'reference' and not (prefill is not None and i==latest_batch):
-                for position, expected in (decision.get('contents') or {}).items():
-                    j = int(position)
-                    if j < 0 or j >= len(unit): continue
-                    m = unit[j]; source = source_from_message(m)
+            elif not (prefill is not None and i==latest_batch):
+                previous = (decision.get('contents') or {}) if decision.get('kind') == 'reference' else {}
+                for j, m in enumerate(unit[1:], 1):
+                    key, _ = call_blocks.get((i, j), (None, None))
+                    saved = plan.get(key) or {}
+                    expected = (saved.get('content') if saved.get('kind') == 'call_reference'
+                                else previous.get(str(j)))
+                    if expected is None: continue
+                    source = source_from_message(m)
                     reread = source.reread
                     if (m.get('role') != 'tool' or not isinstance(reread, dict)
                             or reread.get('tool_id') not in callable_tools): continue
@@ -325,9 +370,8 @@ def prepare_provider_context(messages, tools, input_budget_tokens=None, context_
             units[i][j]['content'] = content; references += 1
             costs[i] -= saving; wire_cost -= saving
             if plan is not None:
-                entry = decisions.setdefault(unit_keys[i], {'kind':'reference','unit':originals[i],
-                    'contents':dict((plan.get(unit_keys[i]) or {}).get('contents') or {})})
-                entry['contents'][str(j)] = content
+                key, block = call_blocks[i, j]
+                decisions[key] = {'kind': 'call_reference', 'unit': block, 'content': content}
             estimate = input_estimate(current_wire())
             if estimate.estimated_input_tokens <= target_budget: break
 
@@ -438,7 +482,8 @@ def prepare_provider_context(messages, tools, input_budget_tokens=None, context_
             plan['__pending__'][key] = decision
             plan[key] = {k:v for k,v in decision.items() if k != 'unit'}
     return prepared, {**({'authorized_history_fill_count':len(restored),**({} if fill.web else {'qq_budget_fill_count':len(restored)})} if restored else {}),'prefix_plan_replayed': bool(plan),
-        'prefix_plan_new_decisions':len(decisions),'compaction_target_tokens':target_budget,
+        'prefix_plan_new_decisions':len(decisions),'tool_call_plan_blocks':len(call_blocks),
+        'compaction_target_tokens':target_budget,
         'payload_bytes':size,'estimated_input_tokens':estimate.estimated_input_tokens,'input_budget_tokens':input_budget_tokens,
         'context_window_tokens':context_window_tokens,'token_estimator':estimate.estimator,
         'token_estimate':estimate.manifest(),

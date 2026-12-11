@@ -1,5 +1,5 @@
 """Reuse the order of unchanged, independent data blocks before model I/O."""
-from collections import OrderedDict, defaultdict, deque
+from collections import OrderedDict, defaultdict
 from hashlib import sha256
 import json
 from threading import Lock
@@ -39,6 +39,40 @@ def _complete_history_pair(left,right):
             return False
         refs.append(src.source_ref.rsplit(':history:',1)[0])
     return refs[0]==refs[1]
+
+
+def _exceptions(messages, prefix_added, can_read):
+    """Index only exceptions. Never serialize evidence text or a denied locator."""
+    rows = []
+    for position, message in enumerate(messages, 1):
+        if not isinstance(message, WireMessage):
+            continue
+        if prefix_added is not None and prefix_added(message):
+            rows.append([position, 'prefix_added'])
+        if message.get('role') != 'tool':
+            continue
+        source = message.source
+        state = None
+        if source.kind == 'source_revocation':
+            state = 'unavailable'
+        elif source.kind in {'tool_result', 'effect_receipt'} and source.reread:
+            try:
+                result = json.loads(message.get('content') or '{}')
+            except (ValueError, TypeError):
+                continue
+            if isinstance(result, dict) and result.get('content_referenced') is True:
+                state = 'read_by_reference' if can_read else 'unavailable'
+        if state is not None:
+            rows.append([position, state])
+    if not rows:
+        return None
+    from src.application.context_wire_projection import project_message
+    return project_message({'role': 'system', 'content': json.dumps({
+        'information_block_exceptions': rows,
+        'meaning': '1-based message positions. Unlisted evidence has its original scope. '
+                   'prefix_added: authorized historical context; read_by_reference: read only if needed; '
+                   'unavailable: participated in construction but is not current evidence.'
+    }, separators=(',', ':'))})
 
 
 class PrefixMatcher:
@@ -113,16 +147,40 @@ class PrefixMatcher:
         return fingerprint([endpoint,model,owner,conversation,channel,stage,archive,group,
                            context.get('lane'),context.get('account_id'),fence,tools,options])
 
-    def finalize(self, messages, tools, view, budget, *, endpoint, model, options, context):
+    def finalize(self, messages, tools, view, budget, *, endpoint, model, options, context,
+                 prefix_added=None, readable_tools=()):
         """The one provider layout boundary. Witnesses contain hashes, never source text."""
         from .prompt_metrics import fingerprint
         from src.application.context_token_estimator import estimate_bound_input
+        def append_index(candidate, blocks):
+            if context.get('stage') not in {'content_preparation', 'preparation_advisory'}:
+                return candidate, blocks, None
+            table = _exceptions(candidate, prefix_added, 'tool.result.read' in readable_tools
+                                and options.get('tool_choice') != 'none')
+            if table is None:
+                return candidate, blocks, None
+            indexed = [*candidate, table]
+            counted = estimate_bound_input(indexed, tools)
+            if counted.estimator != view['token_estimator'] or counted.estimated_input_tokens > budget:
+                return candidate, blocks, None
+            return indexed, (*blocks, _block(table)) if blocks is not None else None, counted
+
+        def record(candidate, counted):
+            view.update(payload_bytes=counted.payload_bytes,
+                estimated_input_tokens=counted.estimated_input_tokens,token_estimate=counted.manifest(),
+                payload_sha256=sha256(json.dumps(candidate,ensure_ascii=False,
+                    separators=(',',':')).encode()).hexdigest())
+
         if endpoint is None:
             view['history_prefix_match'] = {'enabled':False,'reason':'unbound_provider_route'}
+            messages, _, count = append_index(messages, None)
+            if count is not None: record(messages, count)
             return messages, None
         key=self.scope_key(endpoint,model,tools,options,context)
         if key is None:
             view['history_prefix_match'] = {'enabled':False,'reason':'unbound_scope'}
+            messages, _, count = append_index(messages, None)
+            if count is not None: record(messages, count)
             return messages,None
         channel,stage=context.get('channel'),context.get('stage')
         original = messages
@@ -147,7 +205,10 @@ class PrefixMatcher:
         # response to the same archive lifetime. Do not lock across file or model I/O.
         binding, paths = self._snapshot(key)
         fresh = tuple(map(_block, messages))
-        if binding is not None and any(k for _,k,_ in fresh):
+        needs_history = any(k for _,k,_ in fresh) or (stage in {'content_preparation','preparation_advisory'}
+            and any(isinstance(m, WireMessage) and m.source.kind == 'source_revocation'
+                    and isinstance(m.source.extra.get('withdrawn_prefix_bytes'), str) for m in messages))
+        if binding is not None and needs_history:
             for remaining,blocks in binding.read(key,self._ttl):
                 if remaining>0:
                     paths.setdefault(blocks,'archive')
@@ -156,19 +217,54 @@ class PrefixMatcher:
             # Even unpermuted folded history failed admission. Keep original bytes and metadata.
             selected = self._arrange(original,tuple(map(_block,original)),paths,allow_moves=False)
         candidate, blocks, receipt = selected
+        candidate, blocks, indexed_estimate = append_index(candidate, blocks)
+        # Only use withdrawn text when this scope has already seen those exact
+        # bytes and the status index fits in the same admitted request.
+        if paths and stage in {'content_preparation','preparation_advisory'}:
+            from copy import copy
+            raw_candidate = list(candidate)
+            changed = False
+            for i, msg in enumerate(candidate):
+                if not (isinstance(msg, WireMessage) and msg.source.kind == 'source_revocation'
+                        and msg.get('role') == 'tool'):
+                    continue
+                old = msg.source.extra.get('withdrawn_prefix_bytes')
+                if not isinstance(old, str):
+                    continue
+                alternate = copy(msg)
+                alternate['content'] = old
+                trial = _block(alternate)
+                prefix = tuple(map(_block, raw_candidate[:i])) + (trial,)
+                if any(path[:i+1] == prefix for path in paths):
+                    raw_candidate[i] = alternate
+                    changed = True
+            if changed:
+                if indexed_estimate is not None:
+                    raw_candidate.pop()  # regenerate index over the selected layout
+                trial_blocks = tuple(map(_block, raw_candidate))
+                trial, trial_blocks, counted = append_index(raw_candidate, trial_blocks)
+                if counted is not None:
+                    size, count, witness = max((self._shared(path,trial_blocks)[1],
+                        self._shared(path,trial_blocks)[0], source) for path,source in paths.items())
+                    if size > receipt['matched_bytes']:
+                        candidate, blocks, indexed_estimate = trial, trial_blocks, counted
+                        receipt.update(matched_bytes=size, matched_blocks=count, witness_source=witness)
+        if indexed_estimate is not None: estimate = indexed_estimate
         if estimate is not None:
-            view.update(folded_history_menus=folded,payload_bytes=estimate.payload_bytes,
-                estimated_input_tokens=estimate.estimated_input_tokens,token_estimate=estimate.manifest(),
-                payload_sha256=sha256(json.dumps(candidate,ensure_ascii=False,
-                    separators=(',',':')).encode()).hexdigest())
+            view['folded_history_menus'] = folded
+            record(candidate, estimate)
         if rejected:
             receipt.update(layout_rejected_by_budget=True,budget_rejected_layouts=rejected)
         view['history_prefix_match'] = {'enabled':True,**receipt}
         return candidate, (key,blocks,binding)
 
     def _arrange(self, messages, fresh, paths, *, allow_moves=True, admit=None):
-        # Each live witness proposes one current ordering. Rank distinct permutations
-        # first, so expensive bound tokenization runs only until a feasible one wins.
+        # Rank whole admitted layouts by actual common wire bytes. The trie
+        # shares the work and storage of common prefixes across live witnesses.
+        if fresh in paths and (admit is None or admit(messages)):
+            return messages, fresh, {'previous_available':True,'witness_source':paths[fresh],
+                'eligible_layouts':len(paths),'scanned_blocks':len(fresh),'matched_blocks':len(fresh),
+                'matched_bytes':sum(block[2] for block in fresh),'moved_blocks':0}
         ranked = {}
         identity = ()
         def propose(order, count, size, moved, source):
@@ -176,12 +272,9 @@ class PrefixMatcher:
             if order not in ranked or score > ranked[order][0]:
                 ranked[order] = (score,count,size,moved,source)
         propose(identity,0,0,0,next(iter(paths.values()),None))
-        for old,source in paths.items():
-            order,final,count,size,moved=self._layout(messages,fresh,old,allow_moves)
-            propose(tuple(order) if moved else identity,count,size,moved,source)
-            if moved:
-                base_count, base_size = self._shared(old,fresh)
-                propose(identity,base_count,base_size,0,source)
+        for order, count, size, source in self._trie_candidates(messages, fresh, paths, allow_moves):
+            moved = sum(i != j for i, j in enumerate(order))
+            propose(order if moved else identity,count,size,moved,source)
         for order,(_,count,size,moved,source) in sorted(ranked.items(),key=lambda row:row[1][0],reverse=True):
             candidate = [messages[i] for i in order] if moved else messages
             if admit is not None and not admit(candidate):
@@ -190,6 +283,88 @@ class PrefixMatcher:
                      'scanned_blocks':len(fresh),'matched_blocks':count,'matched_bytes':size,'moved_blocks':moved}
             return candidate,tuple(fresh[i] for i in order) if moved else fresh,receipt
         return None
+
+    @staticmethod
+    def _trie_candidates(messages, fresh, paths, allow_moves):
+        # The only accepted matches start at the root (provider byte zero).
+        # AC failure links would count a suffix as a prefix, so this uses
+        # only AC's trie transitions and stops a branch at its first miss.
+        children, witnesses = [{}], [None]
+        for path, source in paths.items():
+            node = 0
+            for block in path:
+                edge = children[node]
+                if block not in edge:
+                    edge[block] = len(children)
+                    children.append({})
+                    witnesses.append(source)
+                node = edge[block]
+
+        def movable(block):
+            return block[1] and block[1] != CATALOG
+
+        baseline = node = matched = 0
+        for block in fresh:
+            next_node = children[node].get(block)
+            if next_node is None:
+                break
+            node = next_node
+            baseline += block[2]
+            matched += 1
+        yield (), matched, baseline, witnesses[node]
+        if not allow_moves or not paths or not any(kind for _,kind,_ in fresh):
+            return
+
+        # Every position belongs to at most one commutative run. Outside
+        # those runs, call/result IDs, time and authority retain their order.
+        runs = {}
+        start = 0
+        while start < len(fresh):
+            kind = fresh[start][1]
+            if not movable(fresh[start]):
+                start += 1
+                continue
+            end = start + 1
+            while end < len(fresh) and movable(fresh[end]) and (kind in MENUS) == (fresh[end][1] in MENUS):
+                end += 1
+            by_block = defaultdict(list)
+            for pos in range(start, end):
+                by_block[fresh[pos]].append(pos)
+                runs[pos] = (end, by_block)
+            start = end
+
+        order = tuple(range(len(fresh)))
+        stack = [(0, 0, 0, order)]
+        while stack:
+            node, pos, size, layout = stack.pop()
+            if size and layout != order:
+                yield layout, pos, size, witnesses[node]
+            if pos == len(fresh):
+                continue
+            for block, next_node in children[node].items():
+                index = layout[pos]
+                if fresh[index] == block:
+                    stack.append((next_node, pos + 1, size + block[2], layout))
+                    continue
+                if block[1] == CATALOG and layout[pos] == pos:
+                    # Keep the existing proven exception: a static catalog
+                    # can precede complete web history pairs, never tools.
+                    end = pos
+                    while end + 1 < len(fresh) and _complete_history_pair(messages[end], messages[end+1]):
+                        end += 2
+                    if end > pos and end < len(fresh) and fresh[end] == block:
+                        shifted = (*layout[:pos], end, *layout[pos:end], *layout[end+1:])
+                        stack.append((next_node, pos + 1, size + block[2], shifted))
+                    continue
+                run = runs.get(pos)
+                if run is None:
+                    continue
+                end, by_block = run
+                for j in range(pos + 1, end) if block in by_block else ():
+                    if fresh[layout[j]] == block:
+                        shifted = (*layout[:pos], layout[j], *layout[pos:j], *layout[j+1:])
+                        stack.append((next_node, pos + 1, size + block[2], shifted))
+                        break
 
     @staticmethod
     def _shared(old,final):
@@ -201,54 +376,10 @@ class PrefixMatcher:
             size += right[2]
         return count,size
 
-    @staticmethod
-    def _layout(messages,fresh,old,allow_moves):
-        order = list(range(len(fresh)))
-        pos = 0
-        # Visit only while the complete provider prefix matches. A fixed block
-        # mismatch is a hard barrier; moving anything after it cannot help.
-        while pos < min(len(old), len(fresh)):
-            if fresh[pos] == old[pos]:
-                pos += 1
-                continue
-            if not allow_moves:
-                break
-            if old[pos][1] == CATALOG:
-                end=pos
-                while end+1<len(fresh) and _complete_history_pair(messages[end],messages[end+1]):
-                    end+=2
-                if end>pos and end<len(fresh) and fresh[end]==old[pos]:
-                    order[pos:end+1]=[end,*range(pos,end)]
-                break
-            if not fresh[pos][1] or fresh[pos][1]==CATALOG or not old[pos][1]:
-                break
-            end = pos
-            while end < len(fresh) and fresh[end][1] and fresh[end][1]!=CATALOG and (fresh[end][1] in MENUS) == (fresh[pos][1] in MENUS):
-                end += 1
-            remaining = dict.fromkeys(range(pos, end))
-            buckets = defaultdict(deque)
-            for i in remaining:
-                buckets[fresh[i]].append(i)
-            matched = []
-            for expected in old[pos:end]:
-                candidates = buckets.get(expected)
-                if not candidates:
-                    break
-                idx = candidates.popleft()
-                matched.append(idx)
-                del remaining[idx]
-            if matched:
-                order[pos:end] = [*matched, *remaining]
-            break
-        final = tuple(fresh[i] for i in order)
-        shared,size = PrefixMatcher._shared(old,final)
-        moved = sum(i != j for i, j in enumerate(order))
-        return order,final,shared,size,moved
-
     def confirm(self, key, blocks, binding):
         # Store only hashes and lengths, never prompt text. Failed calls are
         # not useful evidence that a provider has seen a prefix.
-        blocks=blocks[:MAX_BLOCKS]
+        # Live requests retain their complete admitted path; bound only the disk hint.
         if not blocks:
             return
         with self._lock:
@@ -267,4 +398,4 @@ class PrefixMatcher:
             if len(self._last) > MAX_LAYOUTS:
                 self._last.popitem(last=False)
         if binding is not None:
-            binding.save(key,blocks,self._ttl)
+            binding.save(key,blocks[:MAX_BLOCKS],self._ttl)

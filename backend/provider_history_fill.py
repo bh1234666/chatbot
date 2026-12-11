@@ -65,6 +65,31 @@ def web_pair(left,right):
     return bool(a and b and a[1]=='user' and b[1]=='assistant'
         and a[2]==b[2] and a[0].rsplit(':',1)[0]==b[0].rsplit(':',1)[0])
 
+def continuation_cost(base, candidate, paths, *, base_tokens, candidate_tokens, cap, growth):
+    """One appended turn of the observed size; count only incremental rebuild bytes.
+
+    When the candidate cannot carry its optional fill into that turn but the
+    baseline can, the continuation must reuse a historical (or candidate)
+    prefix of the unfilled layout. No future request contents are consulted.
+    """
+    if not base_tokens + growth <= cap < candidate_tokens + growth:
+        return 0
+    reusable = max(PrefixMatcher._shared(base, path)[1] for path in (*paths, candidate))
+    rebuild = sum(block[2] for block in base) - reusable
+    # A confirmed layout that is still an exact prefix can continue cheaply
+    # if the mutable tail is replaced rather than appended. Under that
+    # scenario compare next-round misses for both layouts, leaving the last
+    # block out: its replacement costs both choices equally. With no fitted
+    # scenario probabilities, compare the worst regret of either decision.
+    if any(path and len(path) < len(candidate) and candidate[:len(path)] == path
+           for path in paths):
+        stable = candidate[:-1]
+        fallback = max(PrefixMatcher._shared(stable, path)[1] for path in (*paths, base))
+        replacement_gain = sum(block[2] for block in stable) - fallback
+        return (rebuild - replacement_gain) / 2
+    return rebuild
+
+
 class Call:
     def __init__(self,owner,audit,matcher,endpoint,model,tools,options,bound):
         self.store,self.actor,self.handle=owner.reader.store,owner.principal,owner.handle_id
@@ -153,18 +178,12 @@ class Call:
         if not self.paths:return ()
         eligible=({i for i in gaps if len(units[i])==2 and web_pair(*units[i])} if self.web else
             {i for i in gaps if len(units[i])==1 and attributed(units[i][0])})
-        recent=self.matcher.recent(self.key,self.binding)
-        if recent is None:return ()
-        eligible={i for i in eligible if all(self.matcher.source_digest(web_row(m) if self.web else m['content'])
-            not in recent for m in units[i])}
         cap=min(cap,self.output_preserving_cap)
         if not eligible:return ()
         # Walk each witnessed path in original order, skipping only optional omissions.
         # No text is read from the witness and no current unit is displaced.
         parts=[tuple(_block(m) for m in project(u)) for u in units]
         shared=PrefixMatcher._shared
-        base=tuple(map(_block,trial(selected)))
-        best=(max(shared(p,base)[1] for p in self.paths),0)
         choices={}
         for path in self.paths:
             pos=0;wanted=[]
@@ -175,21 +194,40 @@ class Call:
                     continue
                 pos+=len(chunk)
                 if i in eligible:
-                    if sum(len(units[n]) for n in wanted)+len(chunk)>8:break
+                    # The confirmed path and final request budget bound eligible fills.
                     wanted.append(i)
                 elif wanted:
                     # Stop at a previously admitted block. A longer prefix made
                     # exclusively of added bytes cannot pay for those bytes.
-                    choices.setdefault(tuple(wanted),set()).add(path)
+                    choices.setdefault(tuple(wanted),None)
         # A matching prefix can be shorter than the full proposal after the omission notice
         # is inserted; rank by actual full wire bytes, then check the request estimator.
+        if not choices:return ()
+        base_wire=trial(selected)
+        base=tuple(map(_block,base_wire))
+        base_bytes=sum(size+1 for _,_,size in base)
+        best=(max(shared(p,base)[1] for p in self.paths),0)
+        base_tokens=estimate(base_wire).estimated_input_tokens
+        # Use the last whole unit, not the last individual tool result, as the
+        # observed continuation size. Subtract complete request estimates to
+        # avoid charging the tool schema twice.
+        last=max(selected) if selected else None
+        growth=0
+        if last is not None and base_wire and len(parts[last])<=len(base_wire):
+            width=len(parts[last])
+            if width and base[-width:]==parts[last]:
+                growth=max(0,base_tokens-estimate(base_wire[:-width]).estimated_input_tokens)
         winner=();witness=None
-        for wanted,paths in sorted(choices.items(),key=lambda item:-len(item[0]))[:32]:
+        for wanted in choices:
             w=trial(selected.union(wanted));blocks=tuple(map(_block,w))
-            score,path=max(((shared(p,blocks)[1],p) for p in paths),key=lambda v:v[0])
-            added=sum(size+1 for i in wanted for _,_,size in parts[i])
-            rank=(score-added,-len(wanted))
-            if rank<=best or estimate(w).estimated_input_tokens>cap:continue
+            score,path=max(((shared(p,blocks)[1],p) for p in self.paths),key=lambda v:v[0])
+            added=sum(size+1 for _,_,size in blocks)-base_bytes
+            tokens=estimate(w).estimated_input_tokens
+            if tokens>cap:continue
+            rebuild=continuation_cost(base,blocks,self.paths,base_tokens=base_tokens,
+                candidate_tokens=tokens,cap=cap,growth=growth)
+            rank=(score-added-rebuild,-len(wanted))
+            if rank<=best:continue
             best,winner,witness=rank,wanted,path
         if winner:
             self.used.add(witness)
@@ -208,3 +246,9 @@ class Call:
             key=(_block(m),m.source.source_ref) if self.web else _block(m)
             if key in self.sent_rows:found.append(self.sent_rows[key])
         return found
+
+    def is_addition(self, message):
+        if not self.sent_rows or (self.web and not hasattr(message,'source')):
+            return False
+        key = (_block(message), message.source.source_ref) if self.web else _block(message)
+        return key in self.sent_rows

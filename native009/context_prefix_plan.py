@@ -69,6 +69,11 @@ class PlanStore:
                 decision_json TEXT NOT NULL,
                 PRIMARY KEY(owner_scope,handle_id,unit_sha256)
             ) WITHOUT ROWID''')
+            db.execute('''CREATE TABLE IF NOT EXISTS context_prefix_calls(
+                owner_scope TEXT NOT NULL, handle_id TEXT NOT NULL,
+                block_sha256 TEXT NOT NULL, locator_json TEXT NOT NULL,
+                PRIMARY KEY(owner_scope,handle_id,block_sha256)
+            ) WITHOUT ROWID''')
 
     def _check_file(self):
         value = self.path.lstat()
@@ -109,6 +114,17 @@ class PlanStore:
 
     @staticmethod
     def _unit(unit):
+        if isinstance(unit, dict):
+            call, result = unit.get('call'), unit.get('result')
+            if (set(unit) != {'schema', 'call', 'result'} or unit['schema'] != 'tool-call-context.v1'
+                    or not isinstance(call, dict) or not isinstance(result, dict)
+                    or not isinstance(call.get('id'), str) or not call['id']
+                    or result.get('role') != 'tool' or result.get('tool_call_id') != call['id']):
+                PlanStore._invalid()
+            try:
+                return canonical(unit)
+            except (TypeError, ValueError, OverflowError):
+                PlanStore._invalid()
         if (not isinstance(unit, list) or not unit
                 or any(not isinstance(m, dict) for m in unit)):
             PlanStore._invalid()
@@ -139,6 +155,12 @@ class PlanStore:
         if not isinstance(decision, dict):
             cls._invalid()
         kind = decision.get('kind')
+        if isinstance(unit, dict):
+            content = decision.get('content')
+            if (kind != 'call_reference' or set(decision) - {'kind', 'unit', 'content'}
+                    or not isinstance(content, str) or not content):
+                cls._invalid()
+            return {'kind': kind, 'content': content}
         if kind == 'omit':
             if set(decision) - {'kind', 'unit'}:
                 cls._invalid()
@@ -163,6 +185,9 @@ class PlanStore:
             rows = db.execute('SELECT unit_sha256,decision_json FROM context_prefix_decisions '
                               'WHERE owner_scope=? AND handle_id=? ORDER BY unit_sha256',
                               (scope, handle_id)).fetchall()
+            calls = db.execute('SELECT block_sha256,locator_json FROM context_prefix_calls '
+                               'WHERE owner_scope=? AND handle_id=? ORDER BY block_sha256',
+                               (scope, handle_id)).fetchall()
         result = {}
         for digest, text in rows:
             if not isinstance(digest, str) or HEX.fullmatch(digest) is None:
@@ -175,6 +200,10 @@ class PlanStore:
             except (ValueError, TypeError):
                 self._changed()
             result[digest] = value
+        for digest, content in calls:
+            if HEX.fullmatch(digest) is None or digest in result or not content:
+                self._changed()
+            result[digest] = {'kind': 'call_reference', 'content': content}
         return result
 
     def save(self, principal, handle_id, decisions):
@@ -202,6 +231,17 @@ class PlanStore:
         with self._task(principal, handle_id) as scope, self._db() as db:
             db.execute('BEGIN IMMEDIATE')
             for digest, unit_text, incoming in admitted:
+                if incoming['kind'] == 'call_reference':
+                    # The raw call and result already belong to the checkpoint
+                    # and compaction owners. Persist only the exact projection.
+                    row = db.execute('SELECT locator_json FROM context_prefix_calls WHERE '
+                        'owner_scope=? AND handle_id=? AND block_sha256=?', (scope, handle_id, digest)).fetchone()
+                    if row is None:
+                        db.execute('INSERT INTO context_prefix_calls VALUES(?,?,?,?)',
+                                   (scope, handle_id, digest, incoming['content']))
+                    elif row[0] != incoming['content']:
+                        self._changed()
+                    continue
                 row = db.execute('SELECT unit_json,decision_json FROM context_prefix_decisions '
                                  'WHERE owner_scope=? AND handle_id=? AND unit_sha256=?',
                                  (scope, handle_id, digest)).fetchone()

@@ -152,5 +152,11 @@ def refresh_memory_context_sources(dispatcher, principal, handle_id, messages, c
             encoded=json.dumps(replacement,ensure_ascii=False)
             messages[index]=sourced_message({**message,'content':encoded},
                 kind='source_revocation',source_ref='operation:'+handle_id+':tool:'+call_id,required=True,trust='untrusted_data')
+            # An explicit owner withdrawal marker means these bytes remain
+            # visible in this scope. Access denial or drift has no such marker.
+            if marker and exc.code == 'MEMORY_SOURCE_REVOKED':
+                previous=(message.get('_context_source') or {}).get('withdrawn_prefix_bytes') if wrapped else message.get('content')
+                if isinstance(previous, str):
+                    messages[index]['_context_source']['withdrawn_prefix_bytes']=previous
             if encoded != message.get('content'): invalidated.append(call_id)
     return invalidated
