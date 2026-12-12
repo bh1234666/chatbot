@@ -15,6 +15,16 @@ from .dream_artifact_content import DreamArtifactContentBridge, CONTENT_CATEGORI
 from .dream_storage import DreamStorageMaintenanceBridge, STORAGE_CATEGORIES
 
 
+# A submit observer may run before the Runtime claims the operation. Track that
+# gap once per handle, even for jobs admitted *after* the submit observer ran.
+_DREAM_FOREGROUND = """
+    SELECT owner_scope FROM operations WHERE status='running' AND kind IN ('chat','qq.inbound')
+    UNION ALL
+    SELECT o.owner_scope FROM dream_foreground f JOIN operations o ON o.handle_id=f.handle_id
+    WHERE o.status NOT IN ('completed','failed','canceled','unknown')
+"""
+
+
 class StandardServices:
     def __init__(self, store: Store, memory_retrieval=None, *, artifact_recovery_control=None, defer_worker=False):
         self.store = store
@@ -77,6 +87,7 @@ class StandardServices:
               ON dream_preemptions(maintenance_id,interactive_handle_id) WHERE status='ACTIVE';
             CREATE INDEX IF NOT EXISTS operations_dream_foreground
               ON operations(owner_scope) WHERE status='running' AND kind IN ('chat','qq.inbound');
+            CREATE TABLE IF NOT EXISTS dream_foreground(handle_id TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS maintenance_candidates(
               candidate_id TEXT PRIMARY KEY,owner_scope TEXT NOT NULL,definition_id TEXT NOT NULL,
               definition_version INTEGER NOT NULL,target_scope TEXT NOT NULL,watermark TEXT NOT NULL,
@@ -141,6 +152,9 @@ class StandardServices:
         with store._write_lock, store.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             self._register_default_dream_catalog(connection)
+            connection.execute("DELETE FROM dream_foreground WHERE NOT EXISTS ("
+                "SELECT 1 FROM operations o WHERE o.handle_id=dream_foreground.handle_id "
+                "AND o.status NOT IN ('completed','failed','canceled','unknown'))")
             self._recover_interrupted_dream_work(connection)
             connection.commit()
         self._dream_worker = threading.Thread(target=self._dream_loop, name="dream-maintenance", daemon=True)
@@ -1340,8 +1354,8 @@ class StandardServices:
                             # Newly admitted work may have no foreground preemption
                             # marker. Exclude it here so it cannot starve another
                             # owner; _run_dream still rechecks under its claim txn.
-                            "SELECT 1 FROM operations f WHERE f.status='running' AND f.kind IN ('chat','qq.inbound') "
-                            "AND (f.owner_scope=w.target_scope OR instr(w.target_scope,f.owner_scope||'/')=1 "
+                            f"SELECT 1 FROM ({_DREAM_FOREGROUND}) f "
+                            "WHERE (f.owner_scope=w.target_scope OR instr(w.target_scope,f.owner_scope||'/')=1 "
                             "OR instr(f.owner_scope,w.target_scope||'/')=1)) ORDER BY d.priority,w.updated_at,w.created_at LIMIT 1",
                             (utc_now(),)).fetchone()
                     except sqlite3.OperationalError as exc:
@@ -1356,9 +1370,16 @@ class StandardServices:
                     # A child owner may still be waiting before a Dream lease is
                     # needed. Yield the existing scheduler slot to other work.
                     with self.store._write_lock, self.store.connect() as connection:
-                        connection.execute("UPDATE maintenance_work SET next_eligible_at=?,updated_at=? "
+                        # Only the automatic scheduler backs off missing image
+                        # extraction. Direct owner rechecks remain available.
+                        connection.execute("UPDATE maintenance_work SET next_eligible_at=CASE "
+                            "WHEN definition_id='dream.file-searchability' "
+                            "AND json_extract(progress_json,'$.content_ready')=0 "
+                            "AND json_extract(progress_json,'$.content_error_type')='DocumentAdmissionWaiting' "
+                            "AND json_extract(progress_json,'$.content_wait_reason')=? THEN ? ELSE ? END,updated_at=? "
                             "WHERE maintenance_id=? AND status='WAITING' AND activation_epoch=?",
-                            (future(1 / 60), utc_now(), row['maintenance_id'], row['activation_epoch']))
+                            ("Real local parser/OCR cannot satisfy the document text goal",
+                             future(360), future(1 / 60), utc_now(), row['maintenance_id'], row['activation_epoch']))
                         connection.commit()
             except Exception as exc:
                 self._record_dream_worker_failure(row['maintenance_id'] if row else None, exc)
@@ -1547,7 +1568,7 @@ class StandardServices:
                 (maintenance_id,)).fetchone()
             selected = None if pending is None else connection.execute(
                 'SELECT * FROM maintenance_definitions WHERE definition_id=?', (pending['definition_id'],)).fetchone()
-            foreground = connection.execute("SELECT owner_scope FROM operations WHERE status='running' AND kind IN ('chat','qq.inbound')").fetchall()
+            foreground = connection.execute(_DREAM_FOREGROUND).fetchall()
         from .dream_execution import assignment_definition
         semantic_assignment = assignment_definition(json.loads(selected["payload_json"])) if selected else None
         if pending and semantic_assignment is not None:
@@ -1593,8 +1614,7 @@ class StandardServices:
                 "ON o.handle_id=p.interactive_handle_id WHERE p.maintenance_id=? AND p.status='ACTIVE' "
                 "AND o.status NOT IN ('completed','failed','canceled','unknown') LIMIT 1",
                 (maintenance_id,)).fetchone()
-            foreground = connection.execute("SELECT owner_scope FROM operations WHERE status='running' "
-                "AND kind IN ('chat','qq.inbound')").fetchall()
+            foreground = connection.execute(_DREAM_FOREGROUND).fetchall()
             if blocked or any(scope_contains(scope['owner_scope'], row['target_scope'])
                     or scope_contains(row['target_scope'], scope['owner_scope']) for scope in foreground):
                 connection.rollback(); return
@@ -2171,10 +2191,18 @@ class StandardServices:
                     return
         with self.store._write_lock, self.store.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
+            connection.execute("INSERT OR IGNORE INTO dream_foreground VALUES(?)", (interactive_handle_id,))
+            # Unclaimed jobs own no resource to revoke. Only include WAITING
+            # work if another live foreground request already preempted it, so
+            # each overlapping caller continues to fence that same snapshot.
             rows = connection.execute(
                 "SELECT w.* FROM maintenance_work w JOIN maintenance_definitions d ON d.definition_id=w.definition_id "
-                "WHERE d.is_dream=1 AND d.preemptible=1 AND w.status IN ('RUNNING','WAITING') "
-                "AND (?=w.target_scope OR ? LIKE w.target_scope||'/%' OR w.target_scope LIKE ?||'/%')",
+                "WHERE w.maintenance_id IN (SELECT maintenance_id FROM maintenance_work WHERE status='RUNNING' "
+                "UNION SELECT p.maintenance_id FROM dream_preemptions p JOIN operations o "
+                "ON o.handle_id=p.interactive_handle_id WHERE p.status='ACTIVE' "
+                "AND o.status NOT IN ('completed','failed','canceled','unknown')) "
+                "AND d.is_dream=1 AND d.preemptible=1 AND w.status IN ('RUNNING','WAITING') "
+                "AND (?=w.target_scope OR instr(?,w.target_scope||'/')=1 OR instr(w.target_scope,?||'/')=1)",
                 (principal.owner_scope, principal.owner_scope, principal.owner_scope)).fetchall()
             for row in rows:
                 if connection.execute("SELECT 1 FROM dream_preemptions WHERE interactive_handle_id=? "
@@ -2231,6 +2259,7 @@ class StandardServices:
     def _interactive_terminal(self, handle_id: str) -> None:
         with self.store._write_lock, self.store.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
+            connection.execute("DELETE FROM dream_foreground WHERE handle_id=?", (handle_id,))
             rows = connection.execute("SELECT * FROM dream_preemptions WHERE interactive_handle_id=? AND status='ACTIVE'",
                                       (handle_id,)).fetchall()
             for row in rows:
