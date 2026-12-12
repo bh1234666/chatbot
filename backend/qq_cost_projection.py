@@ -28,6 +28,50 @@ def project(messages):
     return static + dynamic
 
 
+def _wording_request(messages):
+    """Project only the expression call. Review retains the original bound context."""
+    import json
+    from src.application.context_payload_projection import _json_body
+    from .qq_content_realization import WORDING_INSTRUCTION
+    from .qq_content_plan import validate_plan
+
+    group = {}
+    for msg in messages:
+        kind = source_from_message(msg).kind
+        if kind in {'prepared_result', 'persona_render_policy', 'persona_render_identity',
+                    'persona_reference', 'expression_context', 'platform_identity_policy'}:
+            if kind in group:
+                raise ValueError('Duplicate expression input')
+            group[kind] = msg
+    if 'prepared_result' not in group:
+        return None
+    prepared = group['prepared_result']
+    body = _json_body(prepared.get('content'))
+    # The independent review also uses prepared_result and persona_render_policy.
+    # Its original claim-entailment sources are not a wording request.
+    if 'persona_render_identity' not in group:
+        return None
+    if not isinstance(body, dict) or 'content_plan' not in (body.get('prepared_result') or {}):
+        raise ValueError('No expression plan')
+    plan = body['prepared_result']['content_plan']
+    if not validate_plan(plan) or not isinstance(body.get('render_binding'), dict):
+        raise ValueError('Missing bound content plan')
+    policy, identity = group['persona_render_policy'], group['persona_render_identity']
+    if (any(m['role'] != 'system' or source_from_message(m).source_type != 'platform_authority'
+            for m in (policy, identity)) or prepared['role'] != 'user'
+            or source_from_message(prepared).source_type != 'untrusted_data'):
+        raise ValueError('Invalid expression source')
+    context = body['attribution_context']
+    output = {'prepared_result': {'content_plan': {k: plan[k] for k in ('intent', 'points')}},
+              'reply_policy': context['reply_policy']}
+    if feedback := body.get('render_repair_feedback'):
+        output['wording_retry'] = (feedback.get('diagnostic') or {}).get('code')
+    kinds = ('platform_identity_policy', 'expression_context')
+    return [identity, {**policy, 'content': WORDING_INSTRUCTION},
+            *(group[k] for k in kinds if k in group),
+            {**prepared, 'content': json.dumps(output, ensure_ascii=False, separators=(',', ':'))}]
+
+
 def render(messages):
     """Fold duplicated R3 history into its canonical source record table.
 
@@ -38,6 +82,9 @@ def render(messages):
     from copy import deepcopy
     from src.application.context_payload_projection import _json_body, _same_json_value
     result = restore_logical_messages(messages)
+    wording = _wording_request(result)
+    if wording is not None:
+        return wording
     common = {'record_id': 'record_id', 'kind': 'kind', 'text': 'text',
               'metadata': 'native_metadata', 'evidence_scope': 'evidence_scope'}
     for message in result:

@@ -219,6 +219,9 @@ def repair(runtime, principal, handle_id, epoch, response, stage, body, *,
         return candidate
     if not isinstance(original, dict):
         return candidate
+    if stage == 'persona_render' and original.get('schema') == 'qq.content-realization.v1':
+        # Recovered legacy responses retain their original validator.
+        return candidate
     if memory_consideration and 'memory_consideration' not in original:
         # A formatting call cannot decide what an unseen source means.
         return candidate

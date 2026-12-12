@@ -180,27 +180,8 @@ def _r2(*, memory_consideration=False):
 
 
 def _r3_content():
-    binding={key:_string(nonempty=True) for key in ('prepared_text_sha256','content_plan_sha256','context_sha256')}
-    check=_object({'point_id':{'type':'integer'},'claim_scope':_string(enum=(
-        'external_fact','speech_report','current_expression','explicit_hypothesis')),
-        'evidence_status':_string(enum=('sufficient','nonfactual','insufficient')),
-        'source_record_ids':_array(_string(nonempty=True)), 'reason':_string(nonempty=True)})
-    review=_object({**binding,'covered_point_ids':_array({'type':'integer'},unique=True),
-        'source_checks':_array(check),'no_added_content':{'const':True},
-        'ownership_consistent':{'const':True}})
-    return {'anyOf':[
-        _object({'schema':{'const':'qq.content-realization.v1'},'status':{'const':'rendered'},
-                 'text':_string(nonempty=True),
-                 'segments':_array(_string(nonempty=True),minimum=1,maximum=8),
-                 'semantic_review':review}, ('schema','status','segments','semantic_review')),
-        # Historical frozen/compatibility envelopes may still include text.
-        _object({'schema':{'const':'qq.content-realization.v1'},'status':{'const':'rendered'},
-                 'text':_string(nonempty=True),
-                 'segments':_array(_string(nonempty=True),minimum=1,maximum=8),
-                 'semantic_review':review}, ('schema','status','text','semantic_review')),
-        _object({'schema':{'const':'qq.content-realization.v1'},'status':{'const':'needs_preparation'},
-                 'reason':_string(nonempty=True),'content_plan_sha256':_string(nonempty=True),
-                 'context_sha256':_string(nonempty=True)})]}
+    return {'anyOf': [_object({'schema': {'const': 'qq.wording.v1'}, 'status': {'const': 'rendered'},
+        'segments': _array(_string(nonempty=True), minimum=1, maximum=8)})]}
 
 
 @dataclass(frozen=True)

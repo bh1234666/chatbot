@@ -13,6 +13,12 @@ from .qq_identity_context import IDENTITY_DISCLOSURE_SCOPE
 
 
 SCHEMA = 'qq.content-realization.v1'
+WORDING_SCHEMA = 'qq.wording.v1'
+WORDING_INSTRUCTION = (
+    '只负责表达。用已绑定人物的口吻，把 prepared_result.content_plan 的意图和要点组织成自然的回复。'
+    '保留原意、主体、时间、条件、数字和必要的原话或代码。不要新增事实、承诺或动作。'
+    '人设、语料和用语示例只指导措辞；不要照搬示例里的经历。遵守 reply_policy。'
+    '只输出 JSON {"schema":"qq.wording.v1","status":"rendered","segments":["正文"]}。')
 CLAIM_SCOPES = {'external_fact', 'speech_report', 'current_expression', 'explicit_hypothesis'}
 EXECUTION_COMPLETION_CHECK = (
     '一眼核对当前用户实际要的是讨论、方法/代码正文，还是已明确承接的真实执行和结果；结合其明确引用还原“你自己搞”等省略请求。'
@@ -325,9 +331,9 @@ def parse(response, prepared, *, render_messages):
         payload = json.loads(render_messages[-1].get('content') or '') if render_messages else {}
     except (ValueError, TypeError, IndexError) as exc:
         return _error('RENDER_PROTOCOL_INVALID',
-            'Return one complete qq.content-realization.v1 JSON object. JSON parse error: ' + str(exc),
+            'Return one complete qq.wording.v1 JSON object. JSON parse error: ' + str(exc),
             field='$')
-    if not isinstance(value, dict) or value.get('schema') != SCHEMA or not isinstance(payload, dict):
+    if not isinstance(value, dict) or value.get('schema') not in (SCHEMA, WORDING_SCHEMA) or not isinstance(payload, dict):
         return _error('RENDER_PROTOCOL_INVALID', 'Expected the content realization envelope.')
     context = payload.get('attribution_context')
     expected = binding(prepared, context)
@@ -335,6 +341,10 @@ def parse(response, prepared, *, render_messages):
     if (not isinstance(context, dict) or payload.get('render_binding') != expected
             or not isinstance(projected, dict) or projected.get('content_plan') != prepared['content_plan']):
         return _error('RENDER_ATTRIBUTION_REVIEW_INVALID', 'Bind the realization to its actual plan and source context.')
+    if value['schema'] == WORDING_SCHEMA:
+        if set(value) != {'schema', 'status', 'segments'} or value['status'] != 'rendered':
+            return _error('RENDER_PROTOCOL_INVALID', 'Return only the wording envelope and segments.')
+        return _validated_wording(value, context, render_messages)
     if value.get('status') == 'needs_preparation':
         if (set(value) != {'schema', 'status', 'reason', 'content_plan_sha256', 'context_sha256'}
                 or type(value.get('reason')) is not str or not value['reason'].strip()
@@ -416,10 +426,11 @@ def parse(response, prepared, *, render_messages):
                 return None, {'code': 'RENDER_CONTENT_GAP',
                     'reason': 'Point ' + str(check['point_id']) + ' relies only on SELF historical speech or aggregate background for an external fact.',
                     'attribution_context': deepcopy(context), 'render_binding': expected}
-    # A semantic plan contains instructions, provenance and examples as well as
-    # answer data. Regex equality against the whole plan cannot distinguish them.
-    # R3's same-pass semantic review owns necessary data/meaning preservation;
-    # executable delivery, source binding and endpoint limits keep their owners.
+    return _validated_wording(value, context, render_messages)
+
+
+def _validated_wording(value, context, render_messages):
+    # Current and historical envelopes use the same delivery rules.
     from .qq_reply_policy import reply_policy
     try:
         policy = context.get('reply_policy') or reply_policy()
