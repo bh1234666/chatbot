@@ -70,10 +70,13 @@ class DreamArtifactContentBridge:
             self._ocr_scopes[scope] = ready
         return self._ocr_scopes[scope]
 
-    def refresh_image_scopes(self, stop_event=None):
+    def refresh_image_scopes(self, stop_event=None, *, deferred_scopes=()):
         # Check once per owner per source scan, never once per image per turn.
         # Keep deferred scopes until they can replay original committed events.
         previous = self._ocr_scopes
+        # A skipped image has no candidate or job yet. Retain that signal
+        # across short-lived workers until replay itself has been checkpointed.
+        previous.update(dict.fromkeys(deferred_scopes, False))
         self._ocr_scopes = {}
         with self.store.connect() as db:
             pending = db.execute(

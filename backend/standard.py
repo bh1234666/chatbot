@@ -34,7 +34,8 @@ class StandardServices:
         self._dream_stop = threading.Event()
         self._dream_wake = threading.Event()
         self._dream_artifact_admission_lock = threading.RLock()
-        self._dream_artifact_cursor = 0
+        self._dream_artifact_cursor = None  # Load from this store; zero requests a full replay.
+        self._dream_artifact_backlog = False
         self._dream_artifact_scan_after = 0.0
         with store.connect() as connection:
             connection.executescript("""
@@ -88,6 +89,10 @@ class StandardServices:
             CREATE INDEX IF NOT EXISTS operations_dream_foreground
               ON operations(owner_scope) WHERE status='running' AND kind IN ('chat','qq.inbound');
             CREATE TABLE IF NOT EXISTS dream_foreground(handle_id TEXT PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS dream_artifact_progress(
+              deployment_id TEXT NOT NULL,content_bound INTEGER NOT NULL,
+              event_id TEXT NOT NULL,policy_json TEXT NOT NULL,deferred_scopes_json TEXT NOT NULL,
+              PRIMARY KEY(deployment_id,content_bound));
             CREATE TABLE IF NOT EXISTS maintenance_candidates(
               candidate_id TEXT PRIMARY KEY,owner_scope TEXT NOT NULL,definition_id TEXT NOT NULL,
               definition_version INTEGER NOT NULL,target_scope TEXT NOT NULL,watermark TEXT NOT NULL,
@@ -884,6 +889,17 @@ class StandardServices:
                                              "maintenance.candidate_created", principal.principal_id,
                                              {"definition_id": definition["id"], "target_scope": scope,
                                               "watermark": watermark, "scheduled": False})
+                elif (definition["id"] == "dream.file-metadata-index"
+                      and principal.principal_id == "agent:dream" and isinstance(trigger, dict)
+                      and trigger.get("source") == "artifact_owner_events"):
+                    # An open circuit can leave the original candidate awaiting
+                    # an older definition. Only a fresh, identical owner snapshot
+                    # may revalidate it; never rearm scheduled or canceled work.
+                    connection.execute(
+                        "UPDATE maintenance_candidates SET definition_version=? "
+                        "WHERE candidate_id=? AND trigger_fingerprint=? AND status='CANDIDATE' "
+                        "AND definition_version<?",
+                        (definition["version"], candidate_id, trigger_fingerprint, definition["version"]))
                 connection.commit()
         return {"candidate": candidate if decision == "candidate" else None, "decision": decision,
                 "scheduled": False}
@@ -1336,6 +1352,11 @@ class StandardServices:
                     with self.store._write_lock, self.store.connect() as connection:
                         connection.execute("BEGIN IMMEDIATE")
                         self._recover_interrupted_dream_work(connection, runtime_assignments_only=True)
+                elif getattr(self, '_dream_artifact_backlog', False):
+                    # Advance one bounded page between scheduler ticks. Do not
+                    # accelerate unrelated maintenance scans or hold a writer
+                    # while waiting for the next page.
+                    self._admit_artifact_index_changes()
                 if self._dream_stop.is_set():
                     break
                 with self.store.connect() as connection:
@@ -1437,13 +1458,21 @@ class StandardServices:
     def _admit_artifact_index_changes_locked(self) -> int:
         """Feed bounded source-event batches into the existing maintenance owner.
 
-        The in-memory cursor is only a scan optimization. Restarting replays
-        source events; current index state and durable schedule keys deduplicate
-        admission. No model, file deletion, or independent job manager is used.
+        Each committed cursor covers all scopes in this store's ordered event
+        stream, not a particular caller's view. Admission and result validation
+        still run separately for each artifact's current owner.
         """
+        self._dream_artifact_backlog = False
         bridge = getattr(self, '_artifact_content_bridge', None)
+        # Pre-bind metadata scans must never consume the content owner's input.
+        key = (self.store.deployment_id, int(bridge is not None))
+        with self.store.connect() as connection:
+            saved = connection.execute(
+                "SELECT event_id,policy_json,deferred_scopes_json FROM dream_artifact_progress "
+                "WHERE deployment_id=? AND content_bound=?", key).fetchone()
         if bridge is not None:
-            bridge.refresh_image_scopes(self._automatic_dream_stop_event())
+            bridge.refresh_image_scopes(self._automatic_dream_stop_event(),
+                deferred_scopes=json.loads(saved['deferred_scopes_json']) if saved else ())
         with self.store.write_admission(self._automatic_dream_stop_event()) as admitted:
             if not admitted:
                 return 0
@@ -1451,11 +1480,27 @@ class StandardServices:
                 tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
                 if not {'artifacts', 'artifact_metadata'} <= tables:
                     return 0
-                high = connection.execute('SELECT COALESCE(MAX(rowid),0) FROM domain_events').fetchone()[0]
+                # rowids can change after storage maintenance. Resolve the
+                # event ID again; a missing anchor or policy change replays.
+                policy = json.dumps([tuple(row) for row in connection.execute(
+                    "SELECT definition_id,version,status,json_extract(payload_json,'$.enabled') "
+                    "FROM maintenance_definitions WHERE definition_id IN ('dream.file-metadata-index',"
+                    "'dream.file-pdf-index','dream.file-office-index','dream.file-searchability') "
+                    "ORDER BY definition_id")])
+                start = 0
+                if saved and self._dream_artifact_cursor != 0 and saved['policy_json'] == policy:
+                    anchor = connection.execute('SELECT rowid FROM domain_events WHERE event_id=?',
+                                                (saved['event_id'],)).fetchone()
+                    if anchor:
+                        start = anchor[0]
+                high = connection.execute('SELECT rowid AS cursor,event_id FROM domain_events '
+                                          'ORDER BY rowid DESC LIMIT 1').fetchone()
+                if high is None:
+                    return 0
                 events = connection.execute(
                     "SELECT rowid AS cursor,event_id,actor_id,event_type,payload_json FROM domain_events WHERE rowid>? AND rowid<=? "
                     "AND event_type IN ('artifact.snapshot','artifact.committed','artifact.deleted') ORDER BY rowid LIMIT 128",
-                    (self._dream_artifact_cursor, high)).fetchall()
+                    (start, high['cursor'])).fetchall()
                 definition = connection.execute("SELECT * FROM maintenance_definitions WHERE definition_id=?",
                                                 ('dream.file-metadata-index',)).fetchone()
                 metadata_enabled = bool(definition and definition['status'] == 'ENABLED'
@@ -1511,7 +1556,25 @@ class StandardServices:
         # candidate/schedule keys; skipping unseen sources would lose work.
         if self._automatic_dream_stopping():
             return 0
-        self._dream_artifact_cursor = int(events[-1]['cursor']) if len(events) == 128 else int(high)
+        # Every candidate is durable now, even if its circuit is open. A crash
+        # before this single write replays the page through the same keys.
+        last = events[-1] if len(events) == 128 else high
+        deferred = sorted(bridge.unavailable_image_scopes()) if bridge else []
+        progress = (last['event_id'], policy, json.dumps(deferred))
+        prior = tuple(saved) if saved else (None, None, None)
+        if progress != prior:
+            with self.store.write_admission(self._automatic_dream_stop_event()) as admitted:
+                if not admitted:
+                    return 0
+                with self.store.connect() as connection:
+                    connection.execute(
+                        "INSERT INTO dream_artifact_progress VALUES(?,?,?,?,?) "
+                        "ON CONFLICT(deployment_id,content_bound) DO UPDATE SET event_id=excluded.event_id,"
+                        "policy_json=excluded.policy_json,deferred_scopes_json=excluded.deferred_scopes_json "
+                        "WHERE event_id=? AND policy_json=? AND deferred_scopes_json=?", key + progress + prior)
+                    connection.commit()
+        self._dream_artifact_cursor = last['cursor']
+        self._dream_artifact_backlog = last['cursor'] < high['cursor']
         # Retry durable candidates through the original scope circuit. One
         # paused owner must not prevent other owners' metadata from advancing.
         with self.store.connect() as connection:
@@ -1554,7 +1617,7 @@ class StandardServices:
         with self._dream_artifact_admission_lock, self.store._write_lock:
             self._artifact_content_bridge = DreamArtifactContentBridge(self, router, control)
             # Serialize replay with an in-flight original source cursor update.
-            self._dream_artifact_cursor = 0
+            self._dream_artifact_cursor = None
             self._dream_artifact_scan_after = 0.0
         self._dream_wake.set()
 
