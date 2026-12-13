@@ -743,34 +743,6 @@ class ConversationMemoryAdapter:
                         "distinct_original_scope": "One differently worded, earlier incoming match from the same search scope. Verify relevance, author, and later updates independently."}
                     if content_chars + len(json.dumps(distinct, ensure_ascii=False)) > item_budget:
                         distinct = {}
-        # Only spend leftover space after freezing the timeline and any
-        # existing distinct match. Reuse the already scoped page, never the
-        # extra lookahead row or a search hit that occurred only in a reply.
-        if (not distinct and distinct_from is None and len(items) < limit and has_more
-                and query and not (target_day or overlap or unit_pattern)
-                and warm_context and warm_context.get("status") == "empty"
-                and warm_context.get("valid_for_action") is False):
-            from .qq_effective_input import _hash
-            shown = {(item.get("sender_qq"), item.get("text")) for item in items}
-            for row in rows[len(items):limit]:
-                message = json.loads(row["payload_json"])
-                sender = str(message.get("user_id") or "")
-                text = self.store.qq_history_text(message)
-                if (message.get("recalled") or not sender or not 0 < len(text) <= 96
-                        or "\0" in text or (sender, text) in shown):
-                    continue
-                ref = "qq-inbox:" + str(row["watermark"])
-                hit = self._search_preview(ref, "incoming", text, query, terms)
-                if not hit["query_match"]["in_visible_source"]:
-                    continue
-                hit.update(watermark=row["watermark"], source_sha256=_hash(message),
-                           sender_qq=sender, message_id=str(message.get("message_id") or ""),
-                           sent_at=message.get("time"), sent_at_local=provider_time_asia_shanghai(message.get("time")))
-                offer = {"distinct_original": hit,
-                         "distinct_original_scope": "Additional incoming match on this search page; cursor unchanged."}
-                if len(json.dumps([*items, offer], ensure_ascii=False)) <= item_budget:
-                    distinct = offer
-                    break
         cursor = items[-1]["watermark"] if has_more and items else None
         cursor_key = "after_watermark" if oldest_first else "before_watermark"
         return {"source_kind": "archive_conversation_history", "archive_id": archive_id, "group_id": group,

@@ -782,7 +782,13 @@ class ToolDispatcher:
                                                "properties": {
                                                    "branch_key": {"type": "string"},
                                                    "kind": {"type": "string"},
-                                                   "contract_slice": {"type": "object"},
+                                                   "contract_slice": {
+                                                       "type": "object",
+                                                       "description": "objective is the self-contained task for this branch. "
+                                                           "capability_ceiling lists the tool IDs it may use within the parent's "
+                                                           "existing permissions; an empty list allows no tools. result_kind "
+                                                           "is tool_fact (default, requires a verified tool result) or "
+                                                           "interpretation (analysis, not evidence of an external effect)."},
                                                    "work_role": {"type": "string", "enum": ["general", "code", "read", "edit", "verify", "retrieval_index_builder"]},
                                                    "idempotency_key": {"type": "string"},
                                                    "capabilities": {"type": "array", "items": {"type": "string"}}
