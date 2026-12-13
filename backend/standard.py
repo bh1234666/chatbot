@@ -1441,6 +1441,9 @@ class StandardServices:
         source events; current index state and durable schedule keys deduplicate
         admission. No model, file deletion, or independent job manager is used.
         """
+        bridge = getattr(self, '_artifact_content_bridge', None)
+        if bridge is not None:
+            bridge.refresh_image_scopes(self._automatic_dream_stop_event())
         with self.store.write_admission(self._automatic_dream_stop_event()) as admitted:
             if not admitted:
                 return 0
@@ -1494,7 +1497,6 @@ class StandardServices:
                     return 0
                 self.maintenance_evaluate(principal, body)
         content_scheduled = 0
-        bridge = getattr(self, '_artifact_content_bridge', None)
         if bridge is not None:
             for event, item, scope in content_events:
                 if self._automatic_dream_stopping():

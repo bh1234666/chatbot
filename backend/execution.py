@@ -768,7 +768,13 @@ class ToolDispatcher:
                                 "idempotency_key": {"type": "string"}},
                  "additionalProperties": False}}},
             {"type": "function", "function": {"name": "agent.delegate",
-             "description": "Delegate bounded ContractSlices. The runtime owns and creates the continuation chain unless an existing chain is explicitly supplied.",
+             "description": "For complex work, plan independent lookups or checks and delegate them together in branches "
+                            "when parallel work is useful. Handle simple lookups and dependent steps directly. "
+                            "Give each contract_slice a self-contained objective, the minimum capability_ceiling "
+                            "list of tool IDs and result_kind (tool_fact for verified tool results, interpretation "
+                            "for analysis). Request concise findings with sources or the scope searched. Check each "
+                            "result before relying on it; never repeat uncertain side effects. The runtime creates "
+                            "the continuation chain unless an existing chain is explicitly supplied.",
              "parameters": {"type": "object", "required": ["branches"],
                             "properties": {"chain_id": {"type": "string"}, "parent_node_id": {"type": "string"},
                                            "branches": {"type": "array", "minItems": 1, "items": {

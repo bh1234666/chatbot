@@ -52,6 +52,85 @@ def validate_maintenance_origin(connection, goal, *, principal_id, owner_scope):
 class DreamArtifactContentBridge:
     def __init__(self, standard, router, control):
         self.standard, self.store, self.router, self.control = standard, standard.store, router, control
+        self._ocr_scopes = {}
+
+    def _image_ready(self, scope):
+        # Scheduling hint only: the original actor, provider and artifact guards
+        # are still re-resolved by _advance_item before any extraction.
+        if scope not in self._ocr_scopes:
+            from src.adapters.capabilities.document_content import (
+                LocalDocumentProviderUnavailable, local_ocr_endpoint, model_ocr_ready)
+            ready = model_ocr_ready(getattr(self.router, 'dependencies', {}).get('model_ocr'))
+            if not ready:
+                try:
+                    local_ocr_endpoint(self.store.db_path, scope)
+                    ready = True
+                except LocalDocumentProviderUnavailable:
+                    pass
+            self._ocr_scopes[scope] = ready
+        return self._ocr_scopes[scope]
+
+    def refresh_image_scopes(self, stop_event=None):
+        # Check once per owner per source scan, never once per image per turn.
+        # Keep deferred scopes until they can replay original committed events.
+        previous = self._ocr_scopes
+        self._ocr_scopes = {}
+        with self.store.connect() as db:
+            pending = db.execute(
+                "SELECT DISTINCT target_scope FROM maintenance_work "
+                "WHERE status='WAITING' AND definition_id='dream.file-searchability' "
+                "UNION SELECT target_scope FROM maintenance_candidates "
+                "WHERE status='CANDIDATE' AND definition_id='dream.file-searchability'").fetchall()
+        scopes = {scope for scope, ready in previous.items() if not ready}
+        pending_scopes = {row[0] for row in pending}
+        scopes.update(pending_scopes)
+        for scope in scopes:
+            if stop_event is not None and stop_event.is_set():
+                return
+            ready = self._image_ready(scope)
+            if ready and previous.get(scope) is False:
+                # Reuse the normal source-version, visibility and watermark checks.
+                self.standard._dream_artifact_cursor = 0
+            if scope not in pending_scopes or (ready and previous.get(scope) is True):
+                continue
+            self._schedule_image_scope(scope, ready, stop_event)
+
+    def _schedule_image_scope(self, scope, ready, stop_event):
+        # Only the one-source, automatically keyed jobs that have never reached
+        # a plan may sleep. Preserve direct requests, active work and any item
+        # that may need execution readback after a crash (even a lost receipt).
+        now = utc_now()
+        with self.store.write_admission(stop_event) as admitted:
+            if not admitted:
+                return
+            with self.store.connect() as db:
+                db.execute('BEGIN IMMEDIATE')
+                db.execute('''
+                    UPDATE maintenance_work SET next_eligible_at=?
+                    WHERE status='WAITING' AND definition_id='dream.file-searchability'
+                      AND owner_scope=? AND target_scope=? AND attempt=0 AND activation_epoch=1
+                      AND lease_id IS NULL AND fencing_token IS NULL
+                      AND ((? AND next_eligible_at>?) OR
+                           (NOT ? AND (next_eligible_at IS NULL OR next_eligible_at<=?)))
+                      AND json_extract(progress_json,'$.request_idempotency_key')='artifact-content:'||watermark
+                      AND json_extract(progress_json,'$.input_items[0].source_event_id') IS NOT NULL
+                      AND json_array_length(progress_json,'$.input_items')=1
+                      AND json_extract(progress_json,'$.control_action') IS NULL
+                      AND json_extract(progress_json,'$.content_terminal') IS NULL
+                      AND json_extract(progress_json,'$.content_receipts') IS NULL
+                      AND json_extract(progress_json,'$.content_plan_attempts') IS NULL
+                      AND json_extract(progress_json,'$.content_completed_items') IS NULL
+                      AND json_extract(progress_json,'$.content_ready') IS NOT 1
+                      AND ((json_extract(progress_json,'$.content_inputs') IS NULL
+                            AND json_extract(progress_json,'$.content_wait_reason') IS NULL) OR
+                           (json_extract(progress_json,'$.content_error_type')='DocumentAdmissionWaiting'
+                            AND json_extract(progress_json,'$.content_wait_reason')=
+                                'Real local parser/OCR cannot satisfy the document text goal'))
+                ''', (now if ready else future(360), scope, scope, ready, now, ready, now))
+                db.commit()
+
+    def unavailable_image_scopes(self):
+        return [scope for scope, ready in self._ocr_scopes.items() if not ready]
 
     @staticmethod
     def _natural_expiry(connection, grant, lease):
@@ -81,7 +160,7 @@ class DreamArtifactContentBridge:
         definition_id = ('dream.file-pdf-index' if media == 'application/pdf' else
             'dream.file-office-index' if DocumentExtractionAdapter.office_type(media) else
             'dream.file-searchability' if media.startswith('image/') else None)
-        if definition_id is None:
+        if definition_id is None or (definition_id == 'dream.file-searchability' and not self._image_ready(scope)):
             return False
         with self.store.connect() as connection:
             definition = connection.execute('SELECT * FROM maintenance_definitions WHERE definition_id=?',
@@ -114,9 +193,11 @@ class DreamArtifactContentBridge:
             rows = connection.execute("SELECT c.*,d.version AS current_definition_version FROM maintenance_candidates c "
                 "JOIN maintenance_definitions d ON d.definition_id=c.definition_id "
                 "WHERE c.status='CANDIDATE' AND c.definition_id IN ('dream.file-pdf-index','dream.file-searchability','dream.file-office-index') "
+                "AND (c.definition_id<>'dream.file-searchability' OR c.target_scope NOT IN (SELECT value FROM json_each(?))) "
                 "AND d.status='ENABLED' AND NOT EXISTS (SELECT 1 FROM maintenance_circuits x "
                 "WHERE x.definition_id=c.definition_id AND x.target_scope=c.target_scope AND x.status='OPEN' AND x.expires_at>?) "
-                'ORDER BY c.created_at,c.candidate_id LIMIT 128', (utc_now(),)).fetchall()
+                'ORDER BY c.created_at,c.candidate_id LIMIT 128',
+                (json.dumps(self.unavailable_image_scopes()), utc_now())).fetchall()
         scheduled = 0
         for candidate in rows:
             if stop_event is not None and stop_event.is_set():
