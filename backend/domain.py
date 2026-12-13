@@ -853,7 +853,7 @@ class Store:
                     if upgraded != capabilities:
                         connection.execute("UPDATE principals SET capabilities_json=? WHERE principal_id=?",
                                            (json.dumps(upgraded), row["principal_id"]))
-        self.rebuild_public_sse_projection()
+        self._verify_public_sse_projection(startup=True)
         self.rebuild_conversation_projection()
 
     def bind_operation_provider(self, principal: Principal, handle_id: str,
@@ -1131,8 +1131,14 @@ class Store:
         return refresh(self, stop_event)
 
     def rebuild_public_sse_projection(self) -> dict[str, Any]:
+        return self._verify_public_sse_projection(startup=False)
+
+    def _verify_public_sse_projection(self, *, startup):
+        from .public_projection import check_appends, record_full_check
         with self._write_lock, self.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
+            if startup and check_appends(connection):
+                return
             sources = connection.execute(
                 "SELECT event_id,stream_id,stream_seq,occurred_at,payload_json FROM domain_events "
                 "WHERE event_type='projection.sse_event' ORDER BY stream_id,stream_seq"
@@ -1166,6 +1172,7 @@ class Store:
                 ("public_sse", len(sources), len(expected), cursor_hash, watermark, utc_now()),
             )
             connection.execute('UPDATE public_sse_revision SET observed_revision=revision WHERE singleton=1')
+            record_full_check(connection, len(sources), cursor_hash)
         return {"projection": "public_sse", "rebuilt": rebuilt, "source_count": len(sources),
                 "public_count": len(expected), "cursor_hash": cursor_hash, "watermark": watermark}
 

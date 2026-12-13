@@ -24,6 +24,10 @@ from .domain import DomainFault, Principal, Store, future, new_id, scope_contain
 from src.adapters.sqlite.artifact_derivation import DerivedArtifactWrite
 from .local_compiler_provider import initialize_loopback_compiler_endpoint
 from .speech.registry import select_speech_module
+from .control_projection_incremental import EVENT_TYPES as _CONTROL_EVENTS
+
+
+_CONTROL_TYPES_SQL = "(" + ",".join("'" + kind + "'" for kind in _CONTROL_EVENTS) + ")"
 
 
 class _DATA_BLOB(ctypes.Structure):
@@ -134,6 +138,12 @@ class ControlServices:
           ON resource_leases(status,expires_at,lease_id) WHERE status='ACTIVE';
         CREATE INDEX IF NOT EXISTS resource_grants_owner_capability_v1
           ON resource_grants(owner_scope,capability,grant_id);
+        -- Cover the three migration probes without visiting event payloads.
+        -- SQLite matches each equality to a separate OR term of this predicate.
+        CREATE INDEX IF NOT EXISTS domain_events_control_seed_v1
+          ON domain_events(stream_id,event_type)
+          WHERE event_type='artifact.snapshot' OR event_type='resource.grant_snapshot'
+             OR event_type='resource.lease_snapshot';
         CREATE TABLE IF NOT EXISTS resource_grant_projection(
           grant_id TEXT PRIMARY KEY, owner_scope TEXT NOT NULL, capability TEXT NOT NULL,
           selector_json TEXT NOT NULL, amount_json TEXT NOT NULL, priority INTEGER NOT NULL,
@@ -171,6 +181,11 @@ class ControlServices:
         }
         with self.store.connect() as connection:
             connection.executescript(schema)
+            # A constant key keeps the subset in rowid order. Replay still reads
+            # the authoritative rows, without indexing large payloads or sorting
+            # unrelated runtime events on each short-lived worker's first read.
+            connection.execute("CREATE INDEX IF NOT EXISTS domain_events_control_replay_v1 "
+                               "ON domain_events((1)) WHERE event_type IN " + _CONTROL_TYPES_SQL)
             connection.execute("INSERT OR IGNORE INTO metadata(key,value) VALUES('deployment_version','1')")
             connection.execute("INSERT OR IGNORE INTO metadata(key,value) VALUES('composition_revision','0')")
             connection.execute("INSERT OR IGNORE INTO resource_policy VALUES(?,?,?,?)",
@@ -190,7 +205,8 @@ class ControlServices:
             if active:
                 canonical = json.dumps(json.loads(active["data_json"]), sort_keys=True, separators=(",", ":"))
             connection.execute(
-                "UPDATE resource_grants SET policy_json=COALESCE(policy_json,?),policy_hash=COALESCE(policy_hash,?)",
+                "UPDATE resource_grants SET policy_json=COALESCE(policy_json,?),policy_hash=COALESCE(policy_hash,?) "
+                "WHERE policy_json IS NULL OR policy_hash IS NULL",
                 (canonical, hashlib.sha256(canonical.encode()).hexdigest()))
         self._install_control_projection_revision()
         self._seed_projection_snapshots()
@@ -267,9 +283,7 @@ class ControlServices:
 
     def _install_control_projection_revision(self):
         """Fence the complete projection read-set without rescanning it under writer lock."""
-        event_types = "('artifact.snapshot','artifact.committed','artifact.deleted','resource.grant_snapshot'," \
-            "'resource.grant_issued','resource.grant_released','resource.grant_revoked'," \
-            "'resource.lease_snapshot','resource.lease_released','resource.lease_revoked')"
+        event_types = _CONTROL_TYPES_SQL
         tables = [name for name, _ in self._control_projection_columns()]
         tables += ['domain_events', 'projection_state', 'resource_policy']
         with self.store._write_lock, self.store.connect() as connection:
@@ -298,10 +312,7 @@ class ControlServices:
 
     def _control_projection_snapshot(self, connection):
         rows = {row["event_id"]: row for row in connection.execute(
-            "SELECT * FROM domain_events WHERE event_type IN "
-            "('artifact.snapshot','artifact.committed','artifact.deleted','resource.grant_snapshot',"
-            "'resource.grant_issued','resource.grant_released','resource.grant_revoked',"
-            "'resource.lease_snapshot','resource.lease_released','resource.lease_revoked')").fetchall()}
+            "SELECT * FROM domain_events WHERE event_type IN " + _CONTROL_TYPES_SQL).fetchall()}
         projections = {table: {row[0]: tuple(row) for row in connection.execute(
             f"SELECT {columns} FROM {table}").fetchall()}
             for table, columns in self._control_projection_columns()}
@@ -413,8 +424,7 @@ class ControlServices:
         if not owns_lock:
             for _ in range(2):
                 cache = getattr(self, "_projection_cache", None)
-                connection = self.store.connect()
-                try:
+                with self.store.connect() as connection:
                     connection.execute("BEGIN")
                     revision = self._control_projection_revision(connection)
                     rows = cache.appended_rows(connection, revision) if cache is not None else None
@@ -423,8 +433,6 @@ class ControlServices:
                         return cache.result()
                     snapshot = self._control_projection_snapshot(connection) if rows is None else None
                     connection.rollback()
-                finally:
-                    connection.close()
                 staged = cache.stage(self, rows) if rows is not None else None
                 if staged is None:
                     if snapshot is None:
