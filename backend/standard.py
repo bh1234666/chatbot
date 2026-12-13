@@ -1714,7 +1714,21 @@ class StandardServices:
                                      {"priority": 0, "preemptible": True, "activation_epoch": row["activation_epoch"],
                                       "grant_id": grant_id, "lease_id": lease_id, "fencing_token": token})
             connection.commit()
-        self._dream_stop.wait(0.75)
+        # An admitted metadata page is a bounded local projection. Yield the
+        # writer to queued foreground requests without sleeping through a short
+        # worker's shutdown. Keep the normal grace period for all other jobs.
+        local_page = (row["definition_id"] == "dream.file-metadata-index"
+                      and definition["category"] == "file_metadata_index"
+                      and progress.get("request_idempotency_key") == "artifact-metadata:" + row["watermark"]
+                      and isinstance(progress.get("input_items"), list)
+                      and not progress.get("runtime_assignments")
+                      and assignment_definition(json.loads(definition["payload_json"])) is None)
+        if local_page:
+            time.sleep(0)
+            if self._automatic_dream_stopping():
+                return
+        else:
+            self._dream_stop.wait(0.75)
         with self.store.connect() as connection:
             current = connection.execute("SELECT * FROM maintenance_work WHERE maintenance_id=?", (maintenance_id,)).fetchone()
         if not current or current["status"] != "RUNNING" or current["lease_id"] != lease_id:
